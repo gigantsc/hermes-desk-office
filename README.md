@@ -2,7 +2,7 @@
 
 An animated pixel-art virtual office that visualizes your **Hermes Agent** sessions, subagents, background shell processes, tool calls, and token/cost metrics in real time.
 
-> Adapted from [marmottajr/habblaud](https://github.com/marmottajr/habblaud) (MIT License) for [Hermes Agent](https://github.com/NousResearch/hermes-agent), with optional support for Claude Code and OpenAI Codex.
+> Adapted from [marmottajr/habblaud](https://github.com/marmottajr/habblaud) (MIT License) for [Hermes Agent](https://github.com/NousResearch/hermes-agent).
 
 ## Features
 
@@ -34,6 +34,12 @@ Then open `http://127.0.0.1:4747` in your browser.
 | `HABBLAUD_HERMES_BIN` / `HERMES_BIN` | `hermes` in `PATH` | Path to the `hermes` executable for sending messages |
 | `HABBLAUD_PORT` | `4747` | HTTP + SSE server port |
 | `HABBLAUD_DEMO` | `0` | Set to `1` to run with simulated demo agents |
+
+## Comunidade Inteligência Agêntica
+
+Quer dominar agentes de IA, Hermes Agent e automações reais em produção junto com outros builders?
+
+👉 **Conheça a comunidade [Inteligência Agêntica](https://inteligenciaagentica.com.br)** (`https://inteligenciaagentica.com.br`)
 
 ## License
 
