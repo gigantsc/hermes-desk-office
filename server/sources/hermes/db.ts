@@ -646,22 +646,17 @@ export function resolveHermesProjectCwd(
   const hasManifest = PROJECT_MARKERS.filter((m) => m !== '.git').some((m) => existsSync(join(normBase, m)));
   if (hasManifest) return normBase;
 
-  const candidates = [
-    ...procs.map((p) => p.cwd).filter((x): x is string => !!x),
-    ...extractPathsFromMessages(recentMessages),
-  ];
-
-  const counts = new Map<string, number>();
-  for (const raw of candidates) {
+  const scores = new Map<string, number>();
+  const addCandidate = (raw: string, weight: number) => {
     const normalized = raw.replace(/^\/([a-zA-Z])\//, '$1:/');
     const abs = resolve(normBase, normalized);
     const rel = relative(normBase, abs);
-    if (!rel || rel.startsWith('..') || rel === '.') continue;
+    if (!rel || rel.startsWith('..') || rel === '.') return;
     const firstSeg = rel.split(sep)[0];
-    if (!firstSeg || firstSeg.startsWith('.')) continue;
+    if (!firstSeg || firstSeg.startsWith('.')) return;
 
     let projectDir = join(normBase, firstSeg);
-    if (!isDirSync(projectDir)) continue;
+    if (!isDirSync(projectDir)) return;
 
     let cur = isDirSync(abs) ? abs : dirname(abs);
     while (cur.length > normBase.length && cur.startsWith(normBase)) {
@@ -674,14 +669,24 @@ export function resolveHermesProjectCwd(
       cur = parent;
     }
 
-    counts.set(projectDir, (counts.get(projectDir) ?? 0) + 1);
+    scores.set(projectDir, (scores.get(projectDir) ?? 0) + weight);
+  };
+
+  for (const p of procs) {
+    if (p.cwd) addCandidate(p.cwd, 100);
   }
+  recentMessages.forEach((row, idx) => {
+    const weight = idx + 1;
+    for (const raw of extractPathsFromMessages([row])) {
+      addCandidate(raw, weight);
+    }
+  });
 
   let bestDir: string | undefined;
-  let bestCount = 0;
-  for (const [dir, count] of counts.entries()) {
-    if (count > bestCount) {
-      bestCount = count;
+  let bestScore = 0;
+  for (const [dir, score] of scores.entries()) {
+    if (score > bestScore) {
+      bestScore = score;
       bestDir = dir;
     }
   }

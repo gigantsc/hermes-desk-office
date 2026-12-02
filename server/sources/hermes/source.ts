@@ -48,7 +48,7 @@ interface TrackedAgent {
 }
 
 const DEFAULT_POLL_MS = 1_000;
-const DEFAULT_RECENT_WINDOW_MS = 30 * 60_000;
+const DEFAULT_RECENT_WINDOW_MS = 12 * 3_600_000;
 const WORKING_RECENT_MS = 120_000;
 const REFRESH_HOMES_MS = 30_000;
 
