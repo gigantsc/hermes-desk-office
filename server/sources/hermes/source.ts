@@ -1,12 +1,13 @@
 // Hermes Agent source (AgentSource 'hermes'): observes active Hermes sessions, subagents,
 // background shell processes, and tool activities from HERMES_HOME/state.db & processes.json.
-import type { AgentStats, AgentStatus, SourceInfo } from '../../../shared/types';
+import type { AgentStats, AgentStatus, SourceInfo, TaskItem } from '../../../shared/types';
 import { tr } from '../../../shared/i18n';
 import type { AccountsService } from '../../accounts/service';
 import type { Office } from '../../model/office';
 import type { ConversationSource } from '../../http/terminal';
 import type { AgentSource } from '../source';
 import {
+  extractHermesTasks,
   hermesMessagesToActivities,
   openHermesDb,
   parseToolCalls,
@@ -44,6 +45,7 @@ interface TrackedAgent {
   lastMessageId: number;
   lastStatus: AgentStatus;
   lastWaitingFor?: string;
+  tasks: TaskItem[];
   subagentCount: number;
 }
 
@@ -326,6 +328,7 @@ export class HermesSource implements AgentSource {
             const rows = seedRows ?? [];
             const lastId = rows.length > 0 ? rows[rows.length - 1].id : 0;
             const activities = hermesMessagesToActivities(rows, nowMs);
+            const initialTasks = extractHermesTasks(rows) ?? [];
             activities.forEach((act, idx) => {
               const isCurrent = idx === activities.length - 1 && status === 'working';
               this.opts.office.addActivity(agentId, act, isCurrent, { feed: !isBoot });
@@ -342,6 +345,7 @@ export class HermesSource implements AgentSource {
               lastMessageId: lastId,
               lastStatus: status,
               lastWaitingFor: waitingFor,
+              tasks: initialTasks,
               subagentCount: subCounts.get(s.id) ?? 0,
             });
           } else {
@@ -349,6 +353,8 @@ export class HermesSource implements AgentSource {
             const newRows = querySessionMessages(db, s.id, existing.lastMessageId, 100);
             if (newRows.length > 0) {
               existing.lastMessageId = newRows[newRows.length - 1].id;
+              const updatedTasks = extractHermesTasks(newRows);
+              if (updatedTasks) existing.tasks = updatedTasks;
               const activities = hermesMessagesToActivities(newRows, nowMs);
               activities.forEach((act, idx) => {
                 const isCurrent = idx === activities.length - 1;
@@ -367,9 +373,10 @@ export class HermesSource implements AgentSource {
             this.opts.office.setShells(agentId, jobs);
           }
 
+          const currentTasks = this.tracked.get(agentId)?.tasks ?? [];
           this.opts.office.applyTranscript(agentId, {
             title: s.display_name || s.title || undefined,
-            tasks: [],
+            tasks: currentTasks,
             stats: buildStats(s, subCounts.get(s.id) ?? 0),
             model: s.model || undefined,
             gitBranch: s.git_branch || undefined,

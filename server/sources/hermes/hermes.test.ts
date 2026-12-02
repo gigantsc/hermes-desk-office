@@ -9,6 +9,7 @@ import { Office } from '../../model/office';
 import { hermesChatArgs, sanitizedHermesEnv } from '../../messages/hermes';
 import {
   describeHermesTool,
+  extractHermesTasks,
   hermesMessagesToActivities,
   hermesMessagesToTerminalEntries,
   isValidHermesSessionId,
@@ -232,6 +233,59 @@ describe('hermes db mapping', () => {
       ws,
     );
     expect(resolved).toBe(proj);
+  });
+
+  it('extracts tasks from todo tool calls and marks final assistant text without finish_reason as done', () => {
+    const rows = [
+      {
+        id: 1,
+        session_id: 's1',
+        role: 'assistant',
+        content: '',
+        tool_call_id: null,
+        tool_calls: JSON.stringify([
+          {
+            id: 't1',
+            function: {
+              name: 'todo',
+              arguments: JSON.stringify({
+                todos: [
+                  { id: 'a', content: 'Implementar API', status: 'completed' },
+                  { id: 'b', content: 'Escrever testes', status: 'in_progress' },
+                ],
+              }),
+            },
+          },
+        ]),
+        tool_name: null,
+        timestamp: 1700000000,
+        finish_reason: 'tool_calls',
+        reasoning: null,
+        reasoning_content: null,
+      },
+      {
+        id: 2,
+        session_id: 's1',
+        role: 'assistant',
+        content: 'Tudo pronto.',
+        tool_call_id: null,
+        tool_calls: null,
+        tool_name: null,
+        timestamp: 1700000001,
+        finish_reason: null,
+        reasoning: null,
+        reasoning_content: null,
+      },
+    ];
+
+    const tasks = extractHermesTasks(rows);
+    expect(tasks).toEqual([
+      { id: 'a', title: 'Implementar API', status: 'completed' },
+      { id: 'b', title: 'Escrever testes', status: 'in_progress' },
+    ]);
+
+    const acts = hermesMessagesToActivities(rows, 1700000002000);
+    expect(acts.at(-1)?.kind).toBe('done');
   });
 });
 

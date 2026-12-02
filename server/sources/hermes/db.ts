@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { Activity, ActivityKind, ShellJob, TerminalEntry } from '../../../shared/types';
+import type { Activity, ActivityKind, ShellJob, TaskItem, TaskStatus, TerminalEntry } from '../../../shared/types';
 import { maskSecrets } from '../../../shared/activity';
 import { marked, oneLine, prepare, RESULT_MAX, RESULT_MAX_LINES, TEXT_MAX, THINKING_MAX, INPUT_MAX } from '../terminal';
 
@@ -490,10 +490,11 @@ export function hermesMessagesToActivities(rows: readonly HermesMessageRow[], fa
         });
       });
       if (calls.length === 0 && row.content?.trim()) {
+        const isDone = row.finish_reason === 'stop' || row.finish_reason === null;
         out.push({
           id: `hmsg:${row.id}:done`,
-          kind: row.finish_reason === 'stop' ? 'done' : 'respond',
-          icon: row.finish_reason === 'stop' ? '✅' : '✍️',
+          kind: isDone ? 'done' : 'respond',
+          icon: isDone ? '✅' : '✍️',
           text: shortText(row.content),
           at,
         });
@@ -691,4 +692,37 @@ export function resolveHermesProjectCwd(
     }
   }
   return bestDir ?? normBase;
+}
+
+function normalizeTaskStatus(raw: unknown): TaskStatus {
+  if (raw === 'completed' || raw === 'done') return 'completed';
+  if (raw === 'in_progress' || raw === 'running') return 'in_progress';
+  return 'pending';
+}
+
+/** Extracts the latest TaskItem list from Hermes `todo` tool calls in chronological message rows. */
+export function extractHermesTasks(rows: readonly HermesMessageRow[]): TaskItem[] | undefined {
+  let latest: TaskItem[] | undefined;
+  for (const row of rows) {
+    if (row.role !== 'assistant') continue;
+    for (const c of parseToolCalls(row.tool_calls)) {
+      if (c.name.toLowerCase() !== 'todo') continue;
+      const rawTodos = c.args.todos;
+      if (!Array.isArray(rawTodos)) continue;
+      const items: TaskItem[] = [];
+      rawTodos.forEach((item, idx) => {
+        if (!item || typeof item !== 'object') return;
+        const r = item as Record<string, unknown>;
+        const title =
+          (typeof r.content === 'string' && r.content.trim()) ||
+          (typeof r.title === 'string' && r.title.trim()) ||
+          '';
+        if (!title) return;
+        const id = typeof r.id === 'string' && r.id.trim() ? r.id.trim() : String(idx + 1);
+        items.push({ id, title: shortText(title, 120), status: normalizeTaskStatus(r.status) });
+      });
+      latest = items;
+    }
+  }
+  return latest;
 }
