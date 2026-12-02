@@ -1,0 +1,374 @@
+// Hermes Agent source (AgentSource 'hermes'): observes active Hermes sessions, subagents,
+// background shell processes, and tool activities from HERMES_HOME/state.db & processes.json.
+import type { AgentStats, AgentStatus, SourceInfo } from '../../../shared/types';
+import { tr } from '../../../shared/i18n';
+import type { AccountsService } from '../../accounts/service';
+import type { Office } from '../../model/office';
+import type { ConversationSource } from '../../http/terminal';
+import type { AgentSource } from '../source';
+import {
+  hermesMessagesToActivities,
+  openHermesDb,
+  parseToolCalls,
+  processesToShellJobs,
+  queryActiveSessions,
+  queryLatestSessionMessages,
+  querySessionMessages,
+  readHermesProcesses,
+  type HermesMessageRow,
+  type HermesProcessInfo,
+  type HermesSessionRow,
+} from './db';
+import { discoverHermesHomes, toDetectedHermesAccount, type HermesHomeInfo } from './discover';
+import { HermesConversationSource } from './terminal';
+
+export interface HermesSourceOptions {
+  accounts: AccountsService;
+  office: Office;
+  env?: NodeJS.ProcessEnv;
+  home?: string;
+  now?: () => number;
+  pollMs?: number;
+  recentWindowMs?: number;
+}
+
+interface TrackedAgent {
+  agentId: string;
+  accountId: string;
+  stateDbPath: string;
+  sessionId: string;
+  kind: 'main' | 'sub';
+  parentAgentId?: string;
+  cwd: string;
+  lastMessageId: number;
+  lastStatus: AgentStatus;
+  lastWaitingFor?: string;
+  subagentCount: number;
+}
+
+const DEFAULT_POLL_MS = 1_000;
+const DEFAULT_RECENT_WINDOW_MS = 30 * 60_000;
+const WORKING_RECENT_MS = 120_000;
+
+function toMs(epochSec: number | null | undefined, fallback: number): number {
+  if (typeof epochSec !== 'number' || !Number.isFinite(epochSec) || epochSec <= 0) return fallback;
+  return epochSec > 1e12 ? Math.round(epochSec) : Math.round(epochSec * 1000);
+}
+
+function buildStats(row: HermesSessionRow, subagentCount: number): AgentStats {
+  const tokensIn =
+    (row.input_tokens ?? 0) +
+    (row.cache_read_tokens ?? 0) +
+    (row.cache_write_tokens ?? 0);
+  const tokensOut = row.output_tokens ?? 0;
+  const cost = row.actual_cost_usd ?? row.estimated_cost_usd;
+  return {
+    toolCalls: row.tool_call_count ?? 0,
+    tokensIn,
+    tokensOut,
+    ...(typeof cost === 'number' && Number.isFinite(cost) && cost > 0 ? { costUSD: cost } : {}),
+    subagents: subagentCount,
+  };
+}
+
+function inferStatus(
+  row: HermesSessionRow,
+  latestMsg: HermesMessageRow | undefined,
+  hasActiveLease: boolean,
+  hasShellJobs: boolean,
+  nowMs: number,
+): { status: AgentStatus; waitingFor?: string } {
+  if (row.ended_at !== null && row.ended_at !== undefined) {
+    return { status: row.parent_session_id ? 'done' : 'offline' };
+  }
+  if (hasActiveLease) return { status: 'working' };
+
+  if (latestMsg) {
+    const msgAt = toMs(latestMsg.timestamp, nowMs);
+    const isFresh = nowMs - msgAt <= WORKING_RECENT_MS;
+    if (latestMsg.role === 'assistant') {
+      const calls = parseToolCalls(latestMsg.tool_calls);
+      if (calls.some((c) => c.name.toLowerCase() === 'clarify')) {
+        return { status: 'waiting', waitingFor: tr('Aguardando resposta') };
+      }
+      if (latestMsg.finish_reason === 'tool_calls' && isFresh) {
+        return { status: 'working' };
+      }
+    } else if ((latestMsg.role === 'user' || latestMsg.role === 'tool') && isFresh) {
+      return { status: 'working' };
+    }
+  }
+
+  if (hasShellJobs) return { status: 'shell' };
+  return { status: 'idle' };
+}
+
+/**
+ * Watches Hermes Agent state.db and processes.json across all discovered Hermes homes/profiles.
+ */
+export class HermesSource implements AgentSource {
+  readonly provider = 'hermes' as const;
+  private readonly now: () => number;
+  private readonly pollMs: number;
+  private readonly recentWindowMs: number;
+  private homes: HermesHomeInfo[] = [];
+  private accountIds = new Map<string, string>();
+  private tracked = new Map<string, TrackedAgent>();
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private lastErrorByHome = new Map<string, string>();
+
+  constructor(private readonly opts: HermesSourceOptions) {
+    this.now = opts.now ?? Date.now;
+    this.pollMs = opts.pollMs ?? DEFAULT_POLL_MS;
+    this.recentWindowMs = opts.recentWindowMs ?? DEFAULT_RECENT_WINDOW_MS;
+  }
+
+  /** Returns the discovered Hermes homes/profiles with resolved account IDs. */
+  getAccounts(): Array<{ id: string; dir: string; stateDbPath: string; profile?: string }> {
+    return this.homes.map((h) => ({
+      id: this.accountIds.get(h.dir) ?? h.id,
+      dir: h.dir,
+      stateDbPath: h.stateDbPath,
+      profile: h.profile,
+    }));
+  }
+
+  start(): void {
+    this.refreshHomes();
+    this.opts.office.beginBoot();
+    try {
+      this.pollAll(true);
+    } finally {
+      this.opts.office.endBoot();
+    }
+    this.timer = setInterval(() => {
+      this.pollAll(false);
+    }, this.pollMs);
+    this.timer.unref?.();
+  }
+
+  stop(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  sources(): SourceInfo[] {
+    return this.homes.map((h) => {
+      const id = this.accountIds.get(h.dir) ?? h.id;
+      const count = [...this.tracked.values()].filter(
+        (t) => t.accountId === id && t.kind === 'main' && t.lastStatus !== 'offline',
+      ).length;
+      const err = this.lastErrorByHome.get(h.dir);
+      return {
+        label: h.name,
+        provider: 'hermes',
+        path: h.dir,
+        ok: !err,
+        sessions: count,
+        ...(err ? { error: err } : {}),
+      };
+    });
+  }
+
+  transcriptPathOf(_agentId: string): string | undefined {
+    return undefined;
+  }
+
+  conversationSource(agentId: string): ConversationSource | undefined {
+    const t = this.tracked.get(agentId);
+    if (!t) return undefined;
+    return new HermesConversationSource({
+      agentId,
+      stateDbPath: t.stateDbPath,
+      sessionId: t.sessionId,
+      intervalMs: 400,
+    });
+  }
+
+  /** Looks up the active office agentId for a given account and sessionId. */
+  openAgentOf(account: string, sessionId: string): string | undefined {
+    for (const t of this.tracked.values()) {
+      if (t.accountId === account && t.sessionId === sessionId && t.lastStatus !== 'offline') {
+        return t.agentId;
+      }
+    }
+    return undefined;
+  }
+
+  private refreshHomes(): void {
+    this.homes = discoverHermesHomes(this.opts.env, this.opts.home);
+    const assigned = this.opts.accounts.setProviderAccounts(
+      'hermes',
+      this.homes.map((h, i) => ({
+        dir: h.dir,
+        detected: toDetectedHermesAccount(h, i),
+      })),
+    );
+    this.accountIds.clear();
+    this.homes.forEach((h, i) => {
+      this.accountIds.set(h.dir, assigned[i]?.id ?? h.id);
+    });
+  }
+
+  private pollAll(isBoot: boolean): void {
+    const nowMs = this.now();
+    const seenAgents = new Set<string>();
+
+    for (const home of this.homes) {
+      const accountId = this.accountIds.get(home.dir) ?? home.id;
+      const db = openHermesDb(home.stateDbPath);
+      if (!db) continue;
+
+      try {
+        this.lastErrorByHome.delete(home.dir);
+        const { sessions, activeLeaseIds } = queryActiveSessions(db, nowMs, this.recentWindowMs);
+        const procs: HermesProcessInfo[] = readHermesProcesses(home.dir);
+
+        // Count active/recent subagents per parent session.
+        const subCounts = new Map<string, number>();
+        for (const s of sessions) {
+          if (s.parent_session_id) {
+            subCounts.set(s.parent_session_id, (subCounts.get(s.parent_session_id) ?? 0) + 1);
+          }
+        }
+
+        // Process mains first so subagents always find their parent in Office.
+        const mains = sessions.filter((s) => !s.parent_session_id);
+        const subs = sessions.filter((s) => !!s.parent_session_id);
+
+        for (const s of [...mains, ...subs]) {
+          const isSub = !!s.parent_session_id;
+          const agentId = isSub
+            ? `${accountId}:sub:${s.id}`
+            : `${accountId}:${s.id}`;
+          const parentAgentId = isSub ? `${accountId}:${s.parent_session_id}` : undefined;
+
+          if (isSub && (!parentAgentId || !this.tracked.has(parentAgentId))) {
+            continue;
+          }
+
+          seenAgents.add(agentId);
+          const jobs = isSub ? [] : processesToShellJobs(procs, s);
+          const latestRows = queryLatestSessionMessages(db, s.id, 1);
+          const latestMsg = latestRows[0];
+          const { status, waitingFor } = inferStatus(
+            s,
+            latestMsg,
+            activeLeaseIds.has(s.id),
+            jobs.length > 0,
+            nowMs,
+          );
+
+          const existing = this.tracked.get(agentId);
+          const cwd = s.cwd || home.dir;
+          const startedAt = toMs(s.started_at, nowMs);
+          const lastAt = toMs(s.last_activity_at ?? s.started_at, nowMs);
+
+          if (!existing) {
+            if (isSub && status === 'done') continue;
+            if (!isSub) {
+              this.opts.office.addMain({
+                id: agentId,
+                provider: 'hermes',
+                account: accountId,
+                sessionId: s.id,
+                cwd,
+                role: home.profile ? `Hermes (${home.profile})` : 'Hermes Agent',
+                startedAt,
+                status,
+                waitingFor,
+              });
+            } else {
+              const added = this.opts.office.addSub({
+                id: agentId,
+                parentId: parentAgentId!,
+                sessionId: s.id,
+                role: s.source || 'Subagente',
+                title: s.title || undefined,
+                background: true,
+                startedAt,
+              });
+              if (!added) continue;
+            }
+
+            // Seed recent activities (last 20 messages) without flooding live feed on boot.
+            const seedRows = queryLatestSessionMessages(db, s.id, 20);
+            const lastId = seedRows.length > 0 ? seedRows[seedRows.length - 1].id : 0;
+            const activities = hermesMessagesToActivities(seedRows, nowMs);
+            activities.forEach((act, idx) => {
+              const isCurrent = idx === activities.length - 1 && status === 'working';
+              this.opts.office.addActivity(agentId, act, isCurrent, { feed: !isBoot });
+            });
+
+            this.tracked.set(agentId, {
+              agentId,
+              accountId,
+              stateDbPath: home.stateDbPath,
+              sessionId: s.id,
+              kind: isSub ? 'sub' : 'main',
+              parentAgentId,
+              cwd,
+              lastMessageId: lastId,
+              lastStatus: status,
+              lastWaitingFor: waitingFor,
+              subagentCount: subCounts.get(s.id) ?? 0,
+            });
+          } else {
+            // Poll incremental messages.
+            const newRows = querySessionMessages(db, s.id, existing.lastMessageId, 100);
+            if (newRows.length > 0) {
+              existing.lastMessageId = newRows[newRows.length - 1].id;
+              const activities = hermesMessagesToActivities(newRows, nowMs);
+              activities.forEach((act, idx) => {
+                const isCurrent = idx === activities.length - 1;
+                this.opts.office.addActivity(agentId, act, isCurrent, { feed: true });
+              });
+            }
+
+            if (existing.lastStatus !== status || existing.lastWaitingFor !== waitingFor) {
+              this.opts.office.setStatus(agentId, status, waitingFor);
+              existing.lastStatus = status;
+              existing.lastWaitingFor = waitingFor;
+            }
+          }
+
+          if (!isSub) {
+            this.opts.office.setShells(agentId, jobs);
+          }
+
+          this.opts.office.applyTranscript(agentId, {
+            title: s.display_name || s.title || undefined,
+            tasks: [],
+            stats: buildStats(s, subCounts.get(s.id) ?? 0),
+            model: s.model || undefined,
+            gitBranch: s.git_branch || undefined,
+            firstAt: startedAt,
+            lastAt,
+          });
+        }
+      } catch (err) {
+        this.lastErrorByHome.set(home.dir, String(err).slice(0, 140));
+      } finally {
+        try {
+          db.close();
+        } catch {
+          // Ignore close error
+        }
+      }
+    }
+
+    // Mark agents that fell out of the active window as offline/done.
+    for (const [agentId, t] of this.tracked.entries()) {
+      if (!seenAgents.has(agentId)) {
+        const endStatus: AgentStatus = t.kind === 'sub' ? 'done' : 'offline';
+        if (t.lastStatus !== endStatus) {
+          this.opts.office.setStatus(agentId, endStatus);
+          t.lastStatus = endStatus;
+        }
+        this.tracked.delete(agentId);
+      }
+    }
+  }
+}

@@ -1,0 +1,545 @@
+// Read-only SQLite + JSON state reader for Hermes Agent (state.db, processes.json, gateway_state.json).
+// Uses Node's built-in node:sqlite (DatabaseSync) with zero external runtime dependencies.
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { Activity, ActivityKind, ShellJob, TerminalEntry } from '../../../shared/types';
+import { maskSecrets } from '../../../shared/activity';
+import { marked, oneLine, prepare, RESULT_MAX, RESULT_MAX_LINES, TEXT_MAX, THINKING_MAX, INPUT_MAX } from '../terminal';
+
+export interface HermesSessionRow {
+  id: string;
+  source: string | null;
+  model: string | null;
+  parent_session_id: string | null;
+  started_at: number | null;
+  ended_at: number | null;
+  last_activity_at: number | null;
+  message_count: number | null;
+  tool_call_count: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_write_tokens: number | null;
+  estimated_cost_usd: number | null;
+  actual_cost_usd: number | null;
+  title: string | null;
+  display_name: string | null;
+  cwd: string | null;
+  git_branch: string | null;
+  session_key: string | null;
+  profile_name: string | null;
+}
+
+export interface HermesMessageRow {
+  id: number;
+  session_id: string;
+  role: string;
+  content: string | null;
+  tool_call_id: string | null;
+  tool_calls: string | null;
+  tool_name: string | null;
+  timestamp: number | null;
+  finish_reason: string | null;
+  reasoning: string | null;
+  reasoning_content: string | null;
+}
+
+export interface HermesProcessInfo {
+  sessionId: string;
+  pid: number;
+  command: string;
+  cwd?: string;
+  ownerTaskId?: string;
+  sessionKey?: string;
+  startedAtMs: number;
+  alive: boolean;
+}
+
+export interface HermesGatewayInfo {
+  pid?: number;
+  alive: boolean;
+  activeAgents: number;
+  apiBase?: string;
+  updatedAtMs?: number;
+}
+
+interface ParsedToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+const VALID_SESSION_ID = /^[A-Za-z0-9_.:-]{1,160}$/;
+
+/** Validates a Hermes session ID to prevent injection or path traversal. */
+export function isValidHermesSessionId(id: string): boolean {
+  return VALID_SESSION_ID.test(id) && !id.includes('..');
+}
+
+/** Checks whether an OS process ID is alive without sending a signal. */
+export function isPidAlive(pid: number): boolean {
+  if (!Number.isFinite(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+/** Opens Hermes state.db in read-only mode; returns undefined if missing or unreadable. */
+export function openHermesDb(dbPath: string): DatabaseSync | undefined {
+  if (!existsSync(dbPath)) return undefined;
+  try {
+    return new DatabaseSync(dbPath, { readOnly: true, timeout: 1000 });
+  } catch {
+    return undefined;
+  }
+}
+
+function toMs(epochSec: number | null | undefined, fallback: number): number {
+  if (typeof epochSec !== 'number' || !Number.isFinite(epochSec) || epochSec <= 0) return fallback;
+  // Hermes stores Unix seconds as floats; guard against ms values if ever encountered.
+  return epochSec > 1e12 ? Math.round(epochSec) : Math.round(epochSec * 1000);
+}
+
+function shortText(raw: string, max = 46): string {
+  return oneLine(raw, max, false);
+}
+
+function baseFileName(p: string): string {
+  const norm = p.replace(/\\/g, '/');
+  const idx = norm.lastIndexOf('/');
+  return idx >= 0 ? norm.slice(idx + 1) : norm;
+}
+
+/** Parses OpenAI-style `tool_calls` JSON column from Hermes messages. */
+export function parseToolCalls(raw: string | null | undefined): ParsedToolCall[] {
+  if (!raw || !raw.trim()) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const out: ParsedToolCall[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const fn = (rec.function && typeof rec.function === 'object' ? rec.function : rec) as Record<string, unknown>;
+    const name = typeof fn.name === 'string' ? fn.name : typeof rec.name === 'string' ? rec.name : '';
+    if (!name) continue;
+    let args: Record<string, unknown> = {};
+    const rawArgs = fn.arguments ?? rec.arguments ?? rec.input;
+    if (typeof rawArgs === 'string') {
+      try {
+        const obj = JSON.parse(rawArgs);
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) args = obj as Record<string, unknown>;
+      } catch {
+        args = { raw: rawArgs };
+      }
+    } else if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+      args = rawArgs as Record<string, unknown>;
+    }
+    const id = typeof rec.id === 'string' ? rec.id : typeof rec.call_id === 'string' ? rec.call_id : `${name}_${out.length}`;
+    out.push({ id, name, args });
+  }
+  return out;
+}
+
+/** Maps a Hermes tool invocation to Habblaud's ActivityKind, icon, short text, and detail. */
+export function describeHermesTool(
+  toolName: string,
+  args: Record<string, unknown>,
+): { kind: ActivityKind; icon: string; text: string; detail?: string } {
+  const lower = toolName.toLowerCase();
+  const strArg = (...keys: string[]): string | undefined => {
+    for (const k of keys) {
+      const v = args[k];
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return undefined;
+  };
+
+  if (lower === 'terminal' || lower === 'execute_code' || lower === 'bash') {
+    const cmd = strArg('command', 'code', 'cmd') ?? '';
+    const masked = maskSecrets(cmd);
+    const first = oneLine(cmd, 120, false);
+    if (/^(?:pytest|vitest|npm\s+test|pnpm\s+test|cargo\s+test|go\s+test|jest)\b/i.test(first)) {
+      return { kind: 'test', icon: '🧪', text: shortText(`Testando: ${first}`), detail: masked.slice(0, 300) };
+    }
+    if (/^git\b/i.test(first)) {
+      return { kind: 'git', icon: '🌿', text: shortText(first), detail: masked.slice(0, 300) };
+    }
+    return { kind: 'run', icon: '💻', text: shortText(first || 'Executando comando'), detail: masked.slice(0, 300) || undefined };
+  }
+
+  if (lower === 'read_file') {
+    const p = strArg('path', 'file_path', 'target') ?? 'arquivo';
+    return { kind: 'read', icon: '📖', text: shortText(`Lendo ${baseFileName(p)}`), detail: maskSecrets(p).slice(0, 300) };
+  }
+
+  if (lower === 'write_file') {
+    const p = strArg('path', 'file_path') ?? 'arquivo';
+    return { kind: 'write', icon: '✏️', text: shortText(`Escrevendo ${baseFileName(p)}`), detail: maskSecrets(p).slice(0, 300) };
+  }
+
+  if (lower === 'patch' || lower === 'edit_file') {
+    const p = strArg('path', 'file_path') ?? 'arquivo';
+    return { kind: 'edit', icon: '🔧', text: shortText(`Editando ${baseFileName(p)}`), detail: maskSecrets(p).slice(0, 300) };
+  }
+
+  if (lower === 'search_files' || lower === 'grep' || lower === 'find_files') {
+    const q = strArg('pattern', 'query', 'path') ?? 'arquivos';
+    return { kind: 'search', icon: '🔎', text: shortText(`Buscando ${q}`), detail: maskSecrets(q).slice(0, 300) };
+  }
+
+  if (lower === 'web_search' || lower === 'web_extract') {
+    const q = strArg('query', 'url') ?? 'web';
+    return { kind: 'web', icon: '🌐', text: shortText(q), detail: maskSecrets(q).slice(0, 300) };
+  }
+
+  if (lower.startsWith('browser_') || lower === 'browser') {
+    const u = strArg('url', 'action', 'selector') ?? 'navegador';
+    return { kind: 'browser', icon: '🧭', text: shortText(u), detail: maskSecrets(u).slice(0, 300) };
+  }
+
+  if (lower === 'delegate_task') {
+    const goal = strArg('goal', 'task', 'prompt') ?? 'subagente';
+    return { kind: 'delegate', icon: '🤝', text: shortText(`Delegando: ${goal}`), detail: maskSecrets(goal).slice(0, 300) };
+  }
+
+  if (lower === 'todo' || lower === 'plan') {
+    return { kind: 'plan', icon: '📋', text: 'Atualizando plano' };
+  }
+
+  if (lower === 'send_message') {
+    const msg = strArg('message', 'text', 'target') ?? 'mensagem';
+    return { kind: 'communicate', icon: '💬', text: shortText(msg) };
+  }
+
+  if (lower === 'clarify') {
+    const q = strArg('question', 'prompt') ?? 'Aguardando resposta';
+    return { kind: 'ask', icon: '❓', text: shortText(q), detail: maskSecrets(q).slice(0, 300) };
+  }
+
+  if (lower.startsWith('skill') || lower === 'skills_list') {
+    const name = strArg('name', 'skill') ?? toolName;
+    return { kind: 'skill', icon: '⚡', text: shortText(name) };
+  }
+
+  if (lower.startsWith('mcp_') || lower.includes(':')) {
+    return { kind: 'mcp', icon: '🔌', text: shortText(toolName) };
+  }
+
+  if (lower === 'process') {
+    const action = strArg('action', 'session_id') ?? 'processo';
+    return { kind: 'wait', icon: '⏳', text: shortText(`Processo: ${action}`) };
+  }
+
+  return { kind: 'other', icon: '⚙️', text: shortText(toolName) };
+}
+
+/** Queries active and recently active sessions from Hermes state.db. */
+export function queryActiveSessions(
+  db: DatabaseSync,
+  nowMs: number,
+  recentWindowMs = 30 * 60_000,
+): { sessions: HermesSessionRow[]; activeLeaseIds: Set<string> } {
+  const cutoffSec = (nowMs - recentWindowMs) / 1000;
+  const subCutoffSec = (nowMs - 90_000) / 1000;
+
+  const sessions = db
+    .prepare(
+      `SELECT id, source, model, parent_session_id, started_at, ended_at, last_activity_at,
+              message_count, tool_call_count, input_tokens, output_tokens,
+              cache_read_tokens, cache_write_tokens, estimated_cost_usd, actual_cost_usd,
+              title, display_name, cwd, git_branch, session_key, profile_name
+       FROM sessions
+       WHERE COALESCE(hidden, 0) = 0
+         AND COALESCE(archived, 0) = 0
+         AND (
+           (parent_session_id IS NULL AND ended_at IS NULL AND COALESCE(last_activity_at, started_at) >= ?)
+           OR (parent_session_id IS NOT NULL AND (ended_at IS NULL OR ended_at >= ?))
+         )
+       ORDER BY COALESCE(last_activity_at, started_at) DESC
+       LIMIT 64`,
+    )
+    .all(cutoffSec, subCutoffSec) as unknown as HermesSessionRow[];
+
+  const activeLeaseIds = new Set<string>();
+  try {
+    const nowSec = nowMs / 1000;
+    const leases = db
+      .prepare('SELECT conversation_id FROM session_turn_leases WHERE expires_at > ?')
+      .all(nowSec) as Array<{ conversation_id: string }>;
+    for (const l of leases) {
+      if (l.conversation_id) activeLeaseIds.add(l.conversation_id);
+    }
+  } catch {
+    // Table may not exist in older Hermes DB schemas.
+  }
+
+  return { sessions, activeLeaseIds };
+}
+
+/** Queries messages for a session after a given row id. */
+export function querySessionMessages(
+  db: DatabaseSync,
+  sessionId: string,
+  afterId = 0,
+  limit = 200,
+): HermesMessageRow[] {
+  return db
+    .prepare(
+      `SELECT id, session_id, role, content, tool_call_id, tool_calls, tool_name,
+              timestamp, finish_reason, reasoning, reasoning_content
+       FROM messages
+       WHERE session_id = ? AND id > ?
+       ORDER BY id ASC
+       LIMIT ?`,
+    )
+    .all(sessionId, afterId, limit) as unknown as HermesMessageRow[];
+}
+
+/** Queries the latest N messages for a session (returned in chronological order). */
+export function queryLatestSessionMessages(
+  db: DatabaseSync,
+  sessionId: string,
+  limit = 500,
+): HermesMessageRow[] {
+  const rows = db
+    .prepare(
+      `SELECT id, session_id, role, content, tool_call_id, tool_calls, tool_name,
+              timestamp, finish_reason, reasoning, reasoning_content
+       FROM messages
+       WHERE session_id = ?
+       ORDER BY id DESC
+       LIMIT ?`,
+    )
+    .all(sessionId, limit) as unknown as HermesMessageRow[];
+  return rows.reverse();
+}
+
+/** Queries recent sessions for the history drawer. */
+export function queryRecentHistorySessions(
+  db: DatabaseSync,
+  sinceSec: number,
+  limit: number,
+): HermesSessionRow[] {
+  return db
+    .prepare(
+      `SELECT id, source, model, parent_session_id, started_at, ended_at, last_activity_at,
+              message_count, tool_call_count, input_tokens, output_tokens,
+              cache_read_tokens, cache_write_tokens, estimated_cost_usd, actual_cost_usd,
+              title, display_name, cwd, git_branch, session_key, profile_name
+       FROM sessions
+       WHERE parent_session_id IS NULL
+         AND COALESCE(hidden, 0) = 0
+         AND COALESCE(archived, 0) = 0
+         AND COALESCE(last_activity_at, started_at) >= ?
+       ORDER BY COALESCE(last_activity_at, started_at) DESC
+       LIMIT ?`,
+    )
+    .all(sinceSec, limit) as unknown as HermesSessionRow[];
+}
+
+/** Reads active background/foreground processes tracked by Hermes in processes.json. */
+export function readHermesProcesses(homeDir: string): HermesProcessInfo[] {
+  const file = join(homeDir, 'processes.json');
+  if (!existsSync(file)) return [];
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8'));
+    if (!Array.isArray(raw)) return [];
+    const out: HermesProcessInfo[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      const pid = typeof r.pid === 'number' ? r.pid : 0;
+      const sessionId = typeof r.session_id === 'string' ? r.session_id : '';
+      if (!sessionId || !pid) continue;
+      const alive = isPidAlive(pid);
+      if (!alive) continue;
+      out.push({
+        sessionId,
+        pid,
+        command: maskSecrets(typeof r.command === 'string' ? r.command : ''),
+        cwd: typeof r.cwd === 'string' ? r.cwd : undefined,
+        ownerTaskId: typeof r.owner_task_id === 'string' ? r.owner_task_id : undefined,
+        sessionKey: typeof r.session_key === 'string' ? r.session_key : undefined,
+        startedAtMs: toMs(typeof r.started_at === 'number' ? r.started_at : undefined, Date.now()),
+        alive,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** Converts Hermes processes owned by a session into Habblaud ShellJob entries. */
+export function processesToShellJobs(procs: readonly HermesProcessInfo[], session: HermesSessionRow): ShellJob[] {
+  const jobs: ShellJob[] = [];
+  for (const p of procs) {
+    const matches =
+      p.ownerTaskId === session.id ||
+      (session.session_key && p.sessionKey === session.session_key) ||
+      (session.cwd && p.cwd && p.cwd.toLowerCase() === session.cwd.toLowerCase());
+    if (!matches) continue;
+    jobs.push({
+      id: p.sessionId,
+      label: shortText(p.command || 'processo', 60),
+      command: p.command.slice(0, 300),
+      startedAt: p.startedAtMs,
+      background: true,
+      kind: 'shell',
+    });
+  }
+  return jobs;
+}
+
+/** Reads gateway_state.json if present. */
+export function readGatewayState(homeDir: string): HermesGatewayInfo | undefined {
+  const file = join(homeDir, 'gateway_state.json');
+  if (!existsSync(file)) return undefined;
+  try {
+    const r = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    const pid = typeof r.pid === 'number' ? r.pid : undefined;
+    const alive = pid ? isPidAlive(pid) : false;
+    const platforms = (r.platforms && typeof r.platforms === 'object' ? r.platforms : {}) as Record<string, Record<string, unknown>>;
+    const apiBase = typeof platforms.api_server?.listener_base === 'string' ? platforms.api_server.listener_base : undefined;
+    return {
+      pid,
+      alive,
+      activeAgents: typeof r.active_agents === 'number' ? r.active_agents : 0,
+      apiBase,
+      updatedAtMs: typeof platforms.api_server?.updated_at === 'string' ? Date.parse(platforms.api_server.updated_at) || undefined : undefined,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Converts Hermes message rows into Habblaud Activity events. */
+export function hermesMessagesToActivities(rows: readonly HermesMessageRow[], fallbackNowMs: number): Activity[] {
+  const out: Activity[] = [];
+  for (const row of rows) {
+    const at = toMs(row.timestamp, fallbackNowMs);
+    if (row.role === 'user' && row.content?.trim()) {
+      out.push({
+        id: `hmsg:${row.id}:prompt`,
+        kind: 'prompt',
+        icon: '💬',
+        text: shortText(row.content),
+        detail: maskSecrets(row.content).slice(0, 300),
+        at,
+      });
+      continue;
+    }
+
+    if (row.role === 'assistant') {
+      const think = row.reasoning_content || row.reasoning;
+      if (think?.trim()) {
+        out.push({
+          id: `hmsg:${row.id}:think`,
+          kind: 'think',
+          icon: '💭',
+          text: shortText(think),
+          at,
+        });
+      }
+      const calls = parseToolCalls(row.tool_calls);
+      calls.forEach((c, idx) => {
+        const desc = describeHermesTool(c.name, c.args);
+        out.push({
+          id: `hmsg:${row.id}:tool:${idx}`,
+          kind: desc.kind,
+          icon: desc.icon,
+          text: desc.text,
+          detail: desc.detail,
+          tool: c.name,
+          at,
+        });
+      });
+      if (calls.length === 0 && row.content?.trim()) {
+        out.push({
+          id: `hmsg:${row.id}:done`,
+          kind: row.finish_reason === 'stop' ? 'done' : 'respond',
+          icon: row.finish_reason === 'stop' ? '✅' : '✍️',
+          text: shortText(row.content),
+          at,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** Converts Hermes message rows into Habblaud TerminalEntry items for the terminal pane. */
+export function hermesMessagesToTerminalEntries(rows: readonly HermesMessageRow[], fallbackNowMs: number): TerminalEntry[] {
+  const out: TerminalEntry[] = [];
+  let lastToolUseId = '';
+  for (const row of rows) {
+    const at = toMs(row.timestamp, fallbackNowMs);
+    if (row.role === 'user') {
+      const raw = row.content ?? '';
+      if (!raw.trim()) continue;
+      const text = marked(prepare(raw, TEXT_MAX));
+      out.push({ id: `h:${row.id}:u`, kind: 'user', at, text });
+      continue;
+    }
+
+    if (row.role === 'assistant') {
+      const think = row.reasoning_content || row.reasoning;
+      if (think?.trim()) {
+        const text = marked(prepare(think, THINKING_MAX));
+        out.push({ id: `h:${row.id}:r`, kind: 'thinking', at, text });
+      }
+      if (row.content?.trim()) {
+        const text = marked(prepare(row.content, TEXT_MAX));
+        out.push({ id: `h:${row.id}:a`, kind: 'assistant', at, text });
+      }
+      const calls = parseToolCalls(row.tool_calls);
+      calls.forEach((c, idx) => {
+        const desc = describeHermesTool(c.name, c.args);
+        const inputStr = JSON.stringify(c.args);
+        const input = inputStr.length > 2 ? marked(prepare(inputStr, INPUT_MAX)) : undefined;
+        lastToolUseId = c.id;
+        out.push({
+          id: c.id || `h:${row.id}:tc:${idx}`,
+          kind: 'tool',
+          at,
+          tool: c.name,
+          title: desc.text,
+          input,
+        });
+      });
+      continue;
+    }
+
+    if (row.role === 'tool') {
+      let body = row.content ?? '';
+      try {
+        const parsed = JSON.parse(body);
+        if (parsed && typeof parsed === 'object' && typeof parsed.output === 'string') {
+          body = parsed.output;
+        }
+      } catch {
+        // Keep raw string
+      }
+      const prep = prepare(body, RESULT_MAX, RESULT_MAX_LINES);
+      out.push({
+        id: `h:${row.id}:res`,
+        kind: 'result',
+        at,
+        toolUseId: row.tool_call_id || lastToolUseId || `h:${row.id}`,
+        text: prep.text,
+        truncated: prep.truncated,
+        error: false,
+      });
+    }
+  }
+  return out;
+}
