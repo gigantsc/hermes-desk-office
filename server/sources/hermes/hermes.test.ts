@@ -13,6 +13,7 @@ import {
   hermesMessagesToTerminalEntries,
   isValidHermesSessionId,
   parseToolCalls,
+  resolveHermesProjectCwd,
 } from './db';
 import { discoverHermesHomes } from './discover';
 import { HermesHistory } from './history';
@@ -49,6 +50,7 @@ function createTestStateDb(dbPath: string, nowSec: number): void {
       display_name TEXT,
       cwd TEXT,
       git_branch TEXT,
+      git_repo_root TEXT,
       session_key TEXT,
       profile_name TEXT,
       hidden INTEGER DEFAULT 0,
@@ -201,6 +203,35 @@ describe('hermes db mapping', () => {
 
     const entries = hermesMessagesToTerminalEntries(rows, 1700000005000);
     expect(entries.map((e) => e.kind)).toEqual(['user', 'thinking', 'tool', 'result']);
+  });
+
+  it('infers specific child project folder when session cwd is a workspace parent', () => {
+    const ws = makeTempDir('ws-');
+    const proj = join(ws, 'my-app');
+    mkdirSync(join(proj, 'src'), { recursive: true });
+    writeFileSync(join(proj, 'package.json'), '{"name":"my-app"}');
+
+    const resolved = resolveHermesProjectCwd(
+      { cwd: ws, git_repo_root: null },
+      [
+        {
+          id: 1,
+          session_id: 's1',
+          role: 'assistant',
+          content: '',
+          tool_call_id: null,
+          tool_calls: JSON.stringify([{ id: 'c1', function: { name: 'read_file', arguments: JSON.stringify({ path: join(proj, 'src', 'index.ts') }) } }]),
+          tool_name: null,
+          timestamp: 1700000000,
+          finish_reason: 'tool_calls',
+          reasoning: null,
+          reasoning_content: null,
+        },
+      ],
+      [],
+      ws,
+    );
+    expect(resolved).toBe(proj);
   });
 });
 

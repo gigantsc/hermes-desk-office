@@ -15,6 +15,7 @@ import {
   queryLatestSessionMessages,
   querySessionMessages,
   readHermesProcesses,
+  resolveHermesProjectCwd,
   type HermesMessageRow,
   type HermesProcessInfo,
   type HermesSessionRow,
@@ -268,7 +269,10 @@ export class HermesSource implements AgentSource {
           );
 
           const existing = this.tracked.get(agentId);
-          const cwd = s.cwd || home.dir;
+          const seedRows = !existing ? queryLatestSessionMessages(db, s.id, 30) : undefined;
+          const cwd = existing
+            ? existing.cwd
+            : resolveHermesProjectCwd(s, seedRows ?? [], procs, home.dir);
           const startedAt = toMs(s.started_at, nowMs);
           const lastAt = toMs(s.last_activity_at ?? s.started_at, nowMs);
 
@@ -299,10 +303,10 @@ export class HermesSource implements AgentSource {
               if (!added) continue;
             }
 
-            // Seed recent activities (last 20 messages) without flooding live feed on boot.
-            const seedRows = queryLatestSessionMessages(db, s.id, 20);
-            const lastId = seedRows.length > 0 ? seedRows[seedRows.length - 1].id : 0;
-            const activities = hermesMessagesToActivities(seedRows, nowMs);
+            // Seed recent activities (last 30 messages) without flooding live feed on boot.
+            const rows = seedRows ?? [];
+            const lastId = rows.length > 0 ? rows[rows.length - 1].id : 0;
+            const activities = hermesMessagesToActivities(rows, nowMs);
             activities.forEach((act, idx) => {
               const isCurrent = idx === activities.length - 1 && status === 'working';
               this.opts.office.addActivity(agentId, act, isCurrent, { feed: !isBoot });

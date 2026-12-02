@@ -1,7 +1,7 @@
 // Read-only SQLite + JSON state reader for Hermes Agent (state.db, processes.json, gateway_state.json).
 // Uses Node's built-in node:sqlite (DatabaseSync) with zero external runtime dependencies.
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Activity, ActivityKind, ShellJob, TerminalEntry } from '../../../shared/types';
 import { maskSecrets } from '../../../shared/activity';
@@ -27,6 +27,7 @@ export interface HermesSessionRow {
   display_name: string | null;
   cwd: string | null;
   git_branch: string | null;
+  git_repo_root: string | null;
   session_key: string | null;
   profile_name: string | null;
 }
@@ -269,7 +270,7 @@ export function queryActiveSessions(
       `SELECT id, source, model, parent_session_id, started_at, ended_at, last_activity_at,
               message_count, tool_call_count, input_tokens, output_tokens,
               cache_read_tokens, cache_write_tokens, estimated_cost_usd, actual_cost_usd,
-              title, display_name, cwd, git_branch, session_key, profile_name
+              title, display_name, cwd, git_branch, git_repo_root, session_key, profile_name
        FROM sessions
        WHERE COALESCE(hidden, 0) = 0
          AND COALESCE(archived, 0) = 0
@@ -289,7 +290,7 @@ export function queryActiveSessions(
       `SELECT id, source, model, parent_session_id, started_at, ended_at, last_activity_at,
               message_count, tool_call_count, input_tokens, output_tokens,
               cache_read_tokens, cache_write_tokens, estimated_cost_usd, actual_cost_usd,
-              title, display_name, cwd, git_branch, session_key, profile_name
+              title, display_name, cwd, git_branch, git_repo_root, session_key, profile_name
        FROM sessions WHERE id = ? AND COALESCE(hidden, 0) = 0 LIMIT 1`,
     );
     for (const leaseId of activeLeaseIds) {
@@ -351,7 +352,7 @@ export function queryRecentHistorySessions(
       `SELECT id, source, model, parent_session_id, started_at, ended_at, last_activity_at,
               message_count, tool_call_count, input_tokens, output_tokens,
               cache_read_tokens, cache_write_tokens, estimated_cost_usd, actual_cost_usd,
-              title, display_name, cwd, git_branch, session_key, profile_name
+              title, display_name, cwd, git_branch, git_repo_root, session_key, profile_name
        FROM sessions
        WHERE parent_session_id IS NULL
          AND COALESCE(hidden, 0) = 0
@@ -589,4 +590,100 @@ export function hermesMessagesToTerminalEntries(rows: readonly HermesMessageRow[
     }
   }
   return out;
+}
+
+const PROJECT_MARKERS = ['package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'composer.json', '.git'];
+
+function isDirSync(p: string): boolean {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function hasProjectMarker(dir: string): boolean {
+  return PROJECT_MARKERS.some((m) => existsSync(join(dir, m)));
+}
+
+function extractPathsFromMessages(rows: readonly HermesMessageRow[]): string[] {
+  const paths: string[] = [];
+  for (const row of rows) {
+    for (const c of parseToolCalls(row.tool_calls)) {
+      for (const k of ['path', 'file_path', 'target', 'cwd', 'dir']) {
+        const v = c.args[k];
+        if (typeof v === 'string' && v.trim()) paths.push(v.trim());
+      }
+      const cmd = c.args.command ?? c.args.cmd ?? c.args.code;
+      if (typeof cmd === 'string') {
+        const cdMatch = /(?:^|[\s;&|])cd\s+["']?([A-Za-z]:[\\/][^\s"';&|]+|\/[^\s"';&|]+)["']?/i.exec(cmd);
+        if (cdMatch?.[1]) paths.push(cdMatch[1]);
+      }
+    }
+    if (row.role === 'tool' && row.content) {
+      const m = /===\s+([A-Za-z]:[\\/][^\r\n]+|\/[^\r\n]+)/.exec(row.content);
+      if (m?.[1]) paths.push(m[1].trim());
+    }
+  }
+  return paths;
+}
+
+/**
+ * Resolves the most specific project directory for a Hermes session.
+ * If `session.cwd` is a generic workspace parent (e.g. D:\DevCod) and tool calls
+ * operate inside a child project (e.g. D:\DevCod\my-app), returns that child project.
+ */
+export function resolveHermesProjectCwd(
+  session: Pick<HermesSessionRow, 'cwd' | 'git_repo_root'>,
+  recentMessages: readonly HermesMessageRow[],
+  procs: readonly HermesProcessInfo[],
+  fallbackDir: string,
+): string {
+  if (session.git_repo_root?.trim()) return session.git_repo_root.trim();
+  const baseCwd = session.cwd?.trim() || fallbackDir;
+  const normBase = resolve(baseCwd);
+
+  const hasManifest = PROJECT_MARKERS.filter((m) => m !== '.git').some((m) => existsSync(join(normBase, m)));
+  if (hasManifest) return normBase;
+
+  const candidates = [
+    ...procs.map((p) => p.cwd).filter((x): x is string => !!x),
+    ...extractPathsFromMessages(recentMessages),
+  ];
+
+  const counts = new Map<string, number>();
+  for (const raw of candidates) {
+    const normalized = raw.replace(/^\/([a-zA-Z])\//, '$1:/');
+    const abs = resolve(normBase, normalized);
+    const rel = relative(normBase, abs);
+    if (!rel || rel.startsWith('..') || rel === '.') continue;
+    const firstSeg = rel.split(sep)[0];
+    if (!firstSeg || firstSeg.startsWith('.')) continue;
+
+    let projectDir = join(normBase, firstSeg);
+    if (!isDirSync(projectDir)) continue;
+
+    let cur = isDirSync(abs) ? abs : dirname(abs);
+    while (cur.length > normBase.length && cur.startsWith(normBase)) {
+      if (hasProjectMarker(cur)) {
+        projectDir = cur;
+        break;
+      }
+      const parent = dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+
+    counts.set(projectDir, (counts.get(projectDir) ?? 0) + 1);
+  }
+
+  let bestDir: string | undefined;
+  let bestCount = 0;
+  for (const [dir, count] of counts.entries()) {
+    if (count > bestCount) {
+      bestCount = count;
+      bestDir = dir;
+    }
+  }
+  return bestDir ?? normBase;
 }
