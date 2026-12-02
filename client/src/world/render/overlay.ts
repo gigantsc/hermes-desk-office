@@ -419,15 +419,27 @@ export class Overlay {
       const anim = room ? buildAnim(room.phase, room.progress(now)) : null;
       // texto da placa quando ela fica grande o bastante para ler; senão, o nome flutuante
       const rect = this.renderer.signRect(vis);
-      const text = room ? room.info.name : vis.id === 'core:recepcao' ? 'inteligenciaagentica.com.br' : null;
-      const readable = !!rect && rect.h * zoom >= SIGN_MIN_PX;
+      const isReception = !room && vis.id === 'core:recepcao';
+      const text = room ? room.info.name : isReception ? 'inteligenciaagentica.com.br' : null;
+      const readable = isReception ? !!rect && zoom >= 0.65 : !!rect && rect.h * zoom >= SIGN_MIN_PX;
       if (readable && rect && text && (!anim || anim.sign >= 1)) {
-        const ax = this.sx(rect.x);
-        const ay = this.sy(rect.y);
-        const w = rect.w * zoom;
-        const h = rect.h * zoom;
+        const rawW = rect.w * zoom;
+        const rawH = rect.h * zoom;
+        const w = isReception ? Math.max(rawW, 156) : rawW;
+        const h = isReception ? Math.max(rawH, 16) : rawH;
+        const ax = this.sx(rect.x) - (w - rawW) / 2;
+        const ay = this.sy(rect.y) - (h - rawH) / 2;
         if (ax + w > 0 && ax < vw && ay + h > 0 && ay < vh) {
-          this.drawSignText(text, ax, ay, w, h, this.renderer.signIsDark(vis), room?.accounts ?? []);
+          if (isReception) {
+            this.ctx.save();
+            this.ctx.fillStyle = 'rgba(20, 27, 48, 0.92)';
+            this.ctx.fillRect(Math.round(ax), Math.round(ay), Math.round(w), Math.round(h));
+            this.ctx.strokeStyle = '#f2a33a';
+            this.ctx.lineWidth = 1;
+            this.ctx.strokeRect(Math.round(ax) + 0.5, Math.round(ay) + 0.5, Math.round(w) - 1, Math.round(h) - 1);
+            this.ctx.restore();
+          }
+          this.drawSignText(text, ax, ay, w, h, isReception ? true : this.renderer.signIsDark(vis), room?.accounts ?? []);
           this.place(ax, ay, w, h);
         }
       }

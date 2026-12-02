@@ -303,18 +303,25 @@ function totemSprite(): PropSprite {
   ctx.fillRect(3, 3, 8, 28);
   ctx.fillStyle = '#2a355a';
   ctx.fillRect(3, 3, 1, 28);
-  // faixa laranja no topo, "H" claro e "b" laranja (as cores de "Hab" e "blaud" na placa)
+  // faixa laranja no topo, "H" claro e "D" / "O" laranja (Hermes Desk Office)
   ctx.fillStyle = '#f2a33a';
   ctx.fillRect(3, 5, 8, 2);
+  // H
   ctx.fillStyle = '#f5f1e6';
-  ctx.fillRect(4, 11, 1, 6);
-  ctx.fillRect(8, 11, 1, 6);
-  ctx.fillRect(5, 13, 3, 1);
+  ctx.fillRect(5, 9, 1, 5);
+  ctx.fillRect(9, 9, 1, 5);
+  ctx.fillRect(6, 11, 3, 1);
+  // D
   ctx.fillStyle = '#f2a33a';
-  ctx.fillRect(5, 19, 1, 6);
-  ctx.fillRect(6, 21, 2, 1);
-  ctx.fillRect(8, 22, 1, 2);
-  ctx.fillRect(6, 24, 2, 1);
+  ctx.fillRect(5, 16, 1, 5);
+  ctx.fillRect(6, 16, 2, 1);
+  ctx.fillRect(6, 20, 2, 1);
+  ctx.fillRect(8, 17, 1, 3);
+  // O
+  ctx.fillRect(5, 24, 1, 3);
+  ctx.fillRect(9, 24, 1, 3);
+  ctx.fillRect(6, 23, 3, 1);
+  ctx.fillRect(6, 27, 3, 1);
   // base
   ctx.fillStyle = '#8d96a3';
   ctx.fillRect(1, 31, 12, 2);
