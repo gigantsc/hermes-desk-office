@@ -136,15 +136,9 @@ const office = new Office({
 // Fontes de agentes, uma por ferramenta (sources/source.ts): a do Claude Code e, depois dela, a do Codex (quando há
 // pastas do Codex; HABBLAUD_CODEX=0 desliga), com o histórico dela no HistorySet abaixo e as contas registradas por
 // ela mesma (accounts.setProviderAccounts). `codex` também recebe os eventos dos hooks do Codex (CodexLive).
-const claude = new ClaudeWatcher({ accounts, office, inDocker: config.inDocker });
 const hermes = config.hermes ? new HermesSource({ accounts, office, env: process.env, home: config.home }) : undefined;
-const agents = new SourceSet(hermes ? [hermes, claude] : [claude]);
-const codexDirs = config.codex ? discoverCodexDirs(process.env, config.home) : [];
-const codex = codexDirs.length ? new CodexSource({ accounts, office, dirs: codexDirs, env: process.env, home: config.home }) : undefined;
-if (codex) agents.add(codex);
-// Eventos dos hooks do Codex (POST /api/codex/events, mod/habblaud-codex/hook.mjs): vão para a fonte do Codex ao vivo
-// (CodexLive); sem ela (nenhuma pasta do Codex ou HABBLAUD_CODEX=0) a rota responde {ok: false}.
-const codexLive: CodexLive | undefined = codex;
+const agents = new SourceSet(hermes ? [hermes] : []);
+const codexLive: CodexLive | undefined = undefined;
 late.office = office;
 late.agents = agents;
 // Página que pode responder pelo escritório: Host local na porta local; na remota, só com permissions liberado.
@@ -202,10 +196,12 @@ const terminals = config.terminal
   : undefined;
 // Histórico do terminal (sessões recentes, abertas ou encerradas, de todas as ferramentas): mesma trava.
 const history = config.terminal
-  ? new HistorySet([new SessionHistory({ accounts: () => accounts.entries(), openAgentOf: (acc, sid) => openMainAgent(office.list(), acc, sid) })])
+  ? new HistorySet(
+      hermes
+        ? [new HermesHistory({ accounts: () => hermes.getAccounts(), openAgentOf: (acc, sid) => hermes.openAgentOf(acc, sid) ?? openMainAgent(office.list(), acc, sid) })]
+        : [],
+    )
   : undefined;
-if (history && hermes) history.add(new HermesHistory({ accounts: () => hermes.getAccounts(), openAgentOf: (acc, sid) => hermes.openAgentOf(acc, sid) ?? openMainAgent(office.list(), acc, sid) }));
-if (history && codex) history.add(new CodexHistory({ accounts: () => accounts.entriesOf('codex'), openAgentOf: (acc, sid) => openMainAgent(office.list(), acc, sid) }));
 // Entregas: o fim de cada pedido, lido dos transcripts do histórico (mesma trava do terminal). Os arquivos entregues
 // são lidos aqui (Node, ou pasta de conta montada no Docker) ou pelo auxiliar do host.
 const deliveries = history
@@ -245,7 +241,7 @@ const permissions = config.terminal
       viewers: () => hub.localSize,
       answerLater: () => !!config.remote?.allow.has('permissions'),
       // Só o Claude Code: a busca da resposta dada no terminal lê o formato do transcript dele.
-      transcriptPathOf: (id) => claude.transcriptPathOf(id),
+      transcriptPathOf: () => undefined,
       // Pedidos do hook do Codex: a conta pela pasta CODEX_HOME que ele manda.
       codexAccount: (account, codexHome) => codexAccountOf(accounts.entriesOf('codex'), account, codexHome),
       demoDecide: (id, d) => office.decideDemoPermission(id, d),
@@ -487,31 +483,17 @@ if (config.remote) {
 
 server.listen(config.port, config.host, () => {
   const host = config.host === '0.0.0.0' || config.host === '::' ? 'localhost' : config.host;
-  log.info(tr('🏢 Habblaud {0}{1}{2} em http://{3}:{4}', [config.version, config.dev ? ' (dev)' : '', config.inDocker ? ' (docker)' : '', host, config.port]));
-  const list = accounts.entries();
-  if (!list.length) log.warn(tr('Nenhuma pasta do Claude Code encontrada (defina HABBLAUD_CLAUDE_DIRS).'));
-  for (const dir of codexDirsRefused(process.env, config.home)) {
-    log.warn(tr('{0} é uma pasta do Codex, não do Claude Code: fica fora das contas do Claude Code.', [dir]));
-  }
-  for (const a of list) {
-    const src = agents.sources().find((s) => s.label === a.id);
-    const usage = accounts.usageView(a.id).status;
-    log.info(tr('   Conta {0} ({1}): {2} sessão(ões) aberta(s) · uso: {3} · {4}', [a.detected.short, a.id, src?.sessions ?? 0, usage, a.dir]));
-  }
-  if (codex) {
-    const codexAccounts = codex.accountEntries();
-    const open = codex.sources().reduce((n, s) => n + s.sessions, 0);
-    log.info(tr('   Codex: {0} conta(s), {1} sessão(ões) aberta(s).', [codexAccounts.length, open]));
-    for (const a of codexAccounts) {
-      log.info(tr('   Conta {0} do Codex ({1}): uso: {2} · {3}', [a.detected.short, a.id, accounts.usageView(a.id).status, a.detected.configDir]));
+  log.info(`🏢 Hermes Desk Office ${config.version}${config.dev ? ' (dev)' : ''}${config.inDocker ? ' (docker)' : ''} em http://${host}:${config.port}`);
+  if (hermes) {
+    const hermesSources = hermes.sources();
+    const open = hermesSources.reduce((n, s) => n + s.sessions, 0);
+    log.info(`   Hermes: ${hermesSources.length} perfil(is), ${open} sessão(ões) aberta(s).`);
+    for (const s of hermesSources) {
+      log.info(`   - ${s.label}: ${s.sessions} sessão(ões) · ${s.path}`);
     }
-  } else {
-    log.info(tr('   Codex: {0}.', [config.codex ? tr('nenhuma pasta do Codex encontrada (defina HABBLAUD_CODEX_DIRS)') : tr('desligado (HABBLAUD_CODEX=0)')]));
   }
-  if (office.isDemo()) log.info(tr('   Modo demonstração ligado (agentes simulados misturados aos reais).'));
   if (config.terminal) log.info(tr('   Terminal: ligado (acesso só local).'));
   else log.info(tr('   Terminal: desligado ({0}).', [terminalOffReason(process.env, config.host, config.inDocker)]));
-  log.info(ptys ? tr('   Terminal interativo: ligado ({0}).', [claudeBin]) : tr('   Terminal interativo: {0}.', [ptyOff ?? tr('desligado')]));
   log.info(
     !spawn
       ? tr('   Novo agente: desligado ({0}).', [!ptyOptIn ? tr('ligue com HABBLAUD_PTY=1') : tr('mesma trava das mensagens')])

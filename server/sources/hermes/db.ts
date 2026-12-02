@@ -251,6 +251,19 @@ export function queryActiveSessions(
   const cutoffSec = (nowMs - recentWindowMs) / 1000;
   const subCutoffSec = (nowMs - 90_000) / 1000;
 
+  const activeLeaseIds = new Set<string>();
+  try {
+    const nowSec = nowMs / 1000;
+    const leases = db
+      .prepare('SELECT conversation_id FROM session_turn_leases WHERE expires_at > ?')
+      .all(nowSec) as Array<{ conversation_id: string }>;
+    for (const l of leases) {
+      if (l.conversation_id) activeLeaseIds.add(l.conversation_id);
+    }
+  } catch {
+    // Table may not exist in older Hermes DB schemas.
+  }
+
   const sessions = db
     .prepare(
       `SELECT id, source, model, parent_session_id, started_at, ended_at, last_activity_at,
@@ -269,17 +282,21 @@ export function queryActiveSessions(
     )
     .all(cutoffSec, subCutoffSec) as unknown as HermesSessionRow[];
 
-  const activeLeaseIds = new Set<string>();
-  try {
-    const nowSec = nowMs / 1000;
-    const leases = db
-      .prepare('SELECT conversation_id FROM session_turn_leases WHERE expires_at > ?')
-      .all(nowSec) as Array<{ conversation_id: string }>;
-    for (const l of leases) {
-      if (l.conversation_id) activeLeaseIds.add(l.conversation_id);
+  // Ensure any session holding an active turn lease is included even if last_activity_at lagged.
+  if (activeLeaseIds.size > 0) {
+    const seen = new Set(sessions.map((s) => s.id));
+    const selectOne = db.prepare(
+      `SELECT id, source, model, parent_session_id, started_at, ended_at, last_activity_at,
+              message_count, tool_call_count, input_tokens, output_tokens,
+              cache_read_tokens, cache_write_tokens, estimated_cost_usd, actual_cost_usd,
+              title, display_name, cwd, git_branch, session_key, profile_name
+       FROM sessions WHERE id = ? AND COALESCE(hidden, 0) = 0 LIMIT 1`,
+    );
+    for (const leaseId of activeLeaseIds) {
+      if (seen.has(leaseId)) continue;
+      const row = selectOne.get(leaseId) as HermesSessionRow | undefined;
+      if (row) sessions.unshift(row);
     }
-  } catch {
-    // Table may not exist in older Hermes DB schemas.
   }
 
   return { sessions, activeLeaseIds };
@@ -385,8 +402,7 @@ export function processesToShellJobs(procs: readonly HermesProcessInfo[], sessio
   for (const p of procs) {
     const matches =
       p.ownerTaskId === session.id ||
-      (session.session_key && p.sessionKey === session.session_key) ||
-      (session.cwd && p.cwd && p.cwd.toLowerCase() === session.cwd.toLowerCase());
+      (!!session.session_key && p.sessionKey === session.session_key);
     if (!matches) continue;
     jobs.push({
       id: p.sessionId,
@@ -451,6 +467,15 @@ export function hermesMessagesToActivities(rows: readonly HermesMessageRow[], fa
         });
       }
       const calls = parseToolCalls(row.tool_calls);
+      if (calls.length > 0 && row.content?.trim()) {
+        out.push({
+          id: `hmsg:${row.id}:say`,
+          kind: 'respond',
+          icon: '✍️',
+          text: shortText(row.content),
+          at,
+        });
+      }
       calls.forEach((c, idx) => {
         const desc = describeHermesTool(c.name, c.args);
         out.push({
@@ -471,6 +496,28 @@ export function hermesMessagesToActivities(rows: readonly HermesMessageRow[], fa
           text: shortText(row.content),
           at,
         });
+      }
+      continue;
+    }
+
+    if (row.role === 'tool' && row.content?.trim()) {
+      try {
+        const parsed = JSON.parse(row.content) as Record<string, unknown>;
+        const errText = typeof parsed.error === 'string' && parsed.error.trim() ? parsed.error.trim() : undefined;
+        const exitCode = typeof parsed.returncode === 'number' ? parsed.returncode : typeof parsed.exit_code === 'number' ? parsed.exit_code : 0;
+        if (errText || exitCode !== 0) {
+          out.push({
+            id: `hmsg:${row.id}:err`,
+            kind: 'error',
+            icon: '⚠️',
+            text: shortText(errText || `${row.tool_name || 'tool'} falhou (${exitCode})`),
+            tool: row.tool_name ?? undefined,
+            error: true,
+            at,
+          });
+        }
+      } catch {
+        // Non-JSON tool output
       }
     }
   }

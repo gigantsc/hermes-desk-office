@@ -49,6 +49,7 @@ interface TrackedAgent {
 const DEFAULT_POLL_MS = 1_000;
 const DEFAULT_RECENT_WINDOW_MS = 30 * 60_000;
 const WORKING_RECENT_MS = 120_000;
+const REFRESH_HOMES_MS = 30_000;
 
 function toMs(epochSec: number | null | undefined, fallback: number): number {
   if (typeof epochSec !== 'number' || !Number.isFinite(epochSec) || epochSec <= 0) return fallback;
@@ -116,6 +117,7 @@ export class HermesSource implements AgentSource {
   private tracked = new Map<string, TrackedAgent>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastErrorByHome = new Map<string, string>();
+  private lastHomeScanAt = 0;
 
   constructor(private readonly opts: HermesSourceOptions) {
     this.now = opts.now ?? Date.now;
@@ -198,6 +200,7 @@ export class HermesSource implements AgentSource {
   }
 
   private refreshHomes(): void {
+    this.lastHomeScanAt = this.now();
     this.homes = discoverHermesHomes(this.opts.env, this.opts.home);
     const assigned = this.opts.accounts.setProviderAccounts(
       'hermes',
@@ -214,6 +217,9 @@ export class HermesSource implements AgentSource {
 
   private pollAll(isBoot: boolean): void {
     const nowMs = this.now();
+    if (!isBoot && nowMs - this.lastHomeScanAt >= REFRESH_HOMES_MS) {
+      this.refreshHomes();
+    }
     const seenAgents = new Set<string>();
 
     for (const home of this.homes) {

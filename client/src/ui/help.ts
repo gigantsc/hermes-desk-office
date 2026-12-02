@@ -4,9 +4,7 @@ import type { HelpSection } from './context';
 import { h, iconButton, prefersReducedMotion } from './dom';
 import { ICONS } from './icons';
 import { SHELL_STAGES, STATUS_LABEL } from './model';
-import { CODEX_LIVE_HINT } from './provider';
-import { createUsageSetup, richText } from './usage';
-import { createAccountChip, updateAccountChip } from './widgets';
+import { richText } from './usage';
 import { tr } from '../../../shared/i18n';
 
 const STATUS_HELP: [AgentStatus, string][] = [
@@ -56,16 +54,11 @@ const GITHUB_HELP: [string, string][] = [
   ['🚀', tr('Push: só o aviso e o feed, sem mexer na sala.')],
 ];
 
-/** O Codex no escritório: o que muda em relação ao Claude Code (trechos `assim` viram código). */
-const CODEX_HELP: string[] = [
-  tr('Cada projeto aberto no Codex (no terminal ou no app) vira uma sala: a mesma do Claude Code naquela pasta, e os dois dividem a sala.'),
-  tr('Os agentes do Codex têm o chip da conta vazado (só a borda na cor da conta) e o selo CODEX na etiqueta e nos detalhes.'),
-  tr('{0} Sem os hooks, o escritório lê os arquivos de sessão do Codex: cada passo aparece quando termina.', [CODEX_LIVE_HINT]),
-  tr('Aprovar pelo escritório: no Codex, a aprovação só aparece no terminal depois que você responder aqui ou o prazo acabar (alguns segundos). Não há “não perguntar de novo” nem “interromper”, e recusar pede um motivo.'),
-  tr('Mensagens: entram na fila da sessão e viram o próximo prompt quando o Codex terminar o que está fazendo (até ~10 s). Com o Habblaud no Docker, deixe `npm run codex:bridge` rodando; no modo Node funciona sozinho.'),
-  tr('Perguntas do Codex são respondidas no próprio Codex.'),
-  tr('Uso: vem dos arquivos de sessão do Codex, sem instalar nada, e só se renova enquanto alguma sessão roda (por isso o cartão mostra a idade, ex.: “há 12 min”). “sem cota” quer dizer sem cota nem créditos para usar agora.'),
-  tr('Meu dia: o Codex conta tokens, mas não grava custo.'),
+const HERMES_HELP: string[] = [
+  tr('O servidor detecta automaticamente o `HERMES_HOME` (`%LOCALAPPDATA%\\hermes` no Windows ou `~/.hermes` no Linux/macOS) e todos os perfis em `profiles/*`.'),
+  tr('Comandos úteis no terminal: `hermes` (chat interativo), `hermes --tui` (TUI), `hermes -p <perfil>` (rodar em um perfil), `hermes -c` (retomar última sessão) e `hermes gateway start` (gateway).'),
+  tr('Cada projeto aberto no Hermes vira uma sala, e cada sessão ou subagente (`delegate_task`) aparece como um personagem próprio com atividades em tempo real.'),
+  tr('Você pode clicar em qualquer agente para ver o terminal ao vivo (`state.db`), consultar o histórico de sessões ou enviar uma mensagem diretamente pelo compositor.'),
 ];
 
 /** O fim da espera (o servidor marca com uma atividade ✅ ou ❌). */
@@ -75,7 +68,7 @@ const SHELL_END_HELP: [string, string][] = [
 ];
 
 const INTRO =
-  tr('Cada projeto aberto no Claude Code ou no Codex vira uma sala (os dois no mesmo projeto dividem a sala), e cada sessão aberta é um personagem com nome próprio. ') +
+  tr('Cada projeto aberto no Hermes Agent vira uma sala, e cada sessão aberta é um personagem com nome próprio. ') +
   tr('Subagentes chegam como colegas novos, trabalham na mesma sala e vão embora quando terminam. ') +
   tr('Quando a última sessão de uma sala é fechada, quem sai apaga a luz e a sala é desmontada.');
 
@@ -158,8 +151,7 @@ export class HelpDialog {
           ),
           shortcuts,
         ),
-        this.usageSection(),
-        this.codexSection(),
+        this.hermesSection(),
       ),
     );
     // Clique no fundo (fora do conteúdo) fecha.
@@ -232,55 +224,25 @@ export class HelpDialog {
         class: 'ui-help__lead',
         text:
           tr('O que os agentes fazem no GitHub (gh pr create/merge, git push, gh run watch, gh pr checks, gh release create e o MCP do GitHub) vira aviso, ') +
-          tr('entra no feed e anima a sala do projeto. Só o que acontece ao vivo: o que já estava nos transcripts quando o Habblaud abriu fica só no histórico.'),
+          tr('entra no feed e anima a sala do projeto. Só o que acontece ao vivo: o que já estava no histórico quando o escritório abriu fica só no histórico.'),
       }),
       h('ul', { class: 'ui-shell-legend' }, ...GITHUB_HELP.map(([e, t]) => item(e, t))),
     );
   }
 
-  private usageSection(): HTMLElement {
+  /** Como o Hermes Agent funciona e principais comandos. */
+  private hermesSection(): HTMLElement {
     const el = h(
       'section',
-      { class: 'ui-help__usage', attrs: { 'aria-labelledby': 'ui-help-usage' } },
-      h('h3', { text: tr('Contas e uso'), tabIndex: -1, attrs: { id: 'ui-help-usage' } }),
-      h(
-        'ul',
-        { class: 'ui-help__list' },
-        h('li', { text: tr('O chip colorido com a letra (C, D…) mostra de qual conta do Claude Code é cada agente: cada atalho de terminal usa uma pasta de configuração diferente.') }),
-        h('li', {}, accountSample('C', '#f08a3c'), tr(' Conta do Claude Code · '), accountSample('X', '#a77bf3', true), tr(' Conta do Codex (chip vazado, com o selo CODEX onde há espaço).')),
-        h('li', {
-          text: tr('No topo, cada conta mostra o uso da sessão de 5 horas e da semana. O ↻ indica quando cada limite reinicia (contagem regressiva se faltar menos de um dia). Verde abaixo de 50%, âmbar até 80% e vermelho a partir daí.'),
-        }),
-        h('li', { text: tr('Números antigos ficam acinzentados com a idade ao lado (ex.: “há 3 h”); uma janela que já reiniciou desde a leitura mostra “—” e “renovada”.') }),
-      ),
-      h('p', { class: 'ui-help__lead', text: tr('Para ver o uso de uma conta (“sem dados de uso”), em ordem de preferência:') }),
-      createUsageSetup(),
+      { class: 'ui-help__usage', attrs: { 'aria-labelledby': 'ui-help-hermes' } },
+      h('h3', { text: 'Hermes Agent', tabIndex: -1, attrs: { id: 'ui-help-hermes' } }),
+      h('ul', { class: 'ui-help__list' }, ...HERMES_HELP.map((text) => h('li', {}, ...richText(text)))),
     );
     this.sections.set('usage', el);
-    return el;
-  }
-
-  /** O Codex no escritório (o "Como funciona" do cartão de uso de uma conta do Codex abre aqui). */
-  private codexSection(): HTMLElement {
-    const el = h(
-      'section',
-      { class: 'ui-help__usage', attrs: { 'aria-labelledby': 'ui-help-codex' } },
-      h('h3', { text: 'Codex', tabIndex: -1, attrs: { id: 'ui-help-codex' } }),
-      h('ul', { class: 'ui-help__list' }, ...CODEX_HELP.map((text) => h('li', {}, ...richText(text)))),
-    );
-    this.sections.set('codex', el);
     return el;
   }
 
   get isOpen(): boolean {
     return this.el.open;
   }
-}
-
-/** Um chip de conta de exemplo (legenda). */
-function accountSample(short: string, color: string, codex = false): HTMLElement {
-  const chip = createAccountChip('sm');
-  updateAccountChip(chip, { id: short, short, name: codex ? 'Codex' : tr('Conta {0}', [short]), color, configDir: '', sessions: 0, usageStatus: 'disabled', ...(codex ? { provider: 'codex' as const } : {}) });
-  chip.setAttribute('aria-hidden', 'true');
-  return chip;
 }
