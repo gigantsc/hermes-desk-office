@@ -144,10 +144,9 @@ export class Sidebar implements UiComponent {
 
   render(): void {
     const snap = this.ctx.store.snapshot;
-    const accounts = snap?.accounts ?? [];
     const hidden = new Set(this.ctx.prefs.hiddenAccounts);
-    this.filterList.sync(accounts.length > 1 ? accounts : []);
-    setHidden(this.filters, accounts.length <= 1);
+    this.filterList.sync([]);
+    setHidden(this.filters, true);
 
     // Ordem das salas escolhida pelo usuário (arrastando o cabeçalho da sala).
     const groups = orderRooms(groupRooms(snap, { query: this.query, hiddenAccounts: hidden }), (g) => g.room.id);
