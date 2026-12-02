@@ -78,10 +78,17 @@ function inferStatus(
   latestMsg: HermesMessageRow | undefined,
   hasActiveLease: boolean,
   hasShellJobs: boolean,
+  hasActiveSubagents: boolean,
   nowMs: number,
 ): { status: AgentStatus; waitingFor?: string } {
   if (row.ended_at !== null && row.ended_at !== undefined) {
     return { status: row.parent_session_id ? 'done' : 'offline' };
+  }
+  if (!row.parent_session_id && hasActiveSubagents && latestMsg?.role === 'assistant') {
+    const calls = parseToolCalls(latestMsg.tool_calls);
+    if (calls.some((c) => c.name.toLowerCase() === 'delegate_task')) {
+      return { status: 'idle' };
+    }
   }
   if (hasActiveLease) return { status: 'working' };
 
@@ -235,9 +242,13 @@ export class HermesSource implements AgentSource {
 
         // Count active/recent subagents per parent session.
         const subCounts = new Map<string, number>();
+        const activeSubsByParent = new Set<string>();
         for (const s of sessions) {
           if (s.parent_session_id) {
             subCounts.set(s.parent_session_id, (subCounts.get(s.parent_session_id) ?? 0) + 1);
+            if (s.ended_at === null || s.ended_at === undefined) {
+              activeSubsByParent.add(s.parent_session_id);
+            }
           }
         }
 
@@ -265,6 +276,7 @@ export class HermesSource implements AgentSource {
             latestMsg,
             activeLeaseIds.has(s.id),
             jobs.length > 0,
+            activeSubsByParent.has(s.id),
             nowMs,
           );
 
