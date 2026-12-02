@@ -2,8 +2,6 @@
 
 An animated pixel-art virtual office that visualizes your **Hermes Agent** sessions, subagents, background shell processes, tool calls, and token/cost metrics in real time.
 
-> Adapted from [marmottajr/habblaud](https://github.com/marmottajr/habblaud) (MIT License) for [Hermes Agent](https://github.com/NousResearch/hermes-agent).
-
 ## Features
 
 - **Zero-config Hermes Agent discovery**: Automatically detects `HERMES_HOME` (`%LOCALAPPDATA%\hermes` on Windows, `~/.hermes` on Linux/macOS) and all named profiles under `profiles/*`.
