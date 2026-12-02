@@ -150,7 +150,6 @@ export class TopBar implements UiComponent {
         ),
       ),
       counterWrap,
-      this.usage.el,
       h('div', { class: 'ui-topbar__right' }, viewGroup, panelGroup),
     );
   }
