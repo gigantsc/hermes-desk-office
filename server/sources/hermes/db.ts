@@ -621,7 +621,7 @@ function extractPathsFromMessages(rows: readonly HermesMessageRow[]): string[] {
       }
     }
     if (row.role === 'tool' && row.content) {
-      const m = /===\s+([A-Za-z]:[\\/][^\r\n]+|\/[^\r\n]+)/.exec(row.content);
+      const m = /(?:===|--- [ab]\/|\+\+\+ [ab]\/)\s*([A-Za-z]:[\\/][^\r\n]+|\/[^\r\n]+)/.exec(row.content);
       if (m?.[1]) paths.push(m[1].trim());
     }
   }

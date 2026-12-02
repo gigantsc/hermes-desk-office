@@ -268,7 +268,14 @@ export class HermesSource implements AgentSource {
           }
 
           seenAgents.add(agentId);
-          const jobs = isSub ? [] : processesToShellJobs(procs, s);
+          const sessionProcs = isSub
+            ? []
+            : procs.filter(
+                (p) =>
+                  p.ownerTaskId === s.id ||
+                  (!!s.session_key && p.sessionKey === s.session_key),
+              );
+          const jobs = isSub ? [] : processesToShellJobs(sessionProcs, s);
           const latestRows = queryLatestSessionMessages(db, s.id, 1);
           const latestMsg = latestRows[0];
           const { status, waitingFor } = inferStatus(
@@ -284,7 +291,7 @@ export class HermesSource implements AgentSource {
           const seedRows = !existing ? queryLatestSessionMessages(db, s.id, 30) : undefined;
           const cwd = existing
             ? existing.cwd
-            : resolveHermesProjectCwd(s, seedRows ?? [], procs, home.dir);
+            : resolveHermesProjectCwd(s, seedRows ?? [], sessionProcs, home.dir);
           const startedAt = toMs(s.started_at, nowMs);
           const lastAt = toMs(s.last_activity_at ?? s.started_at, nowMs);
 
