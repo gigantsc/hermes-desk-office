@@ -2,6 +2,8 @@
 
 **Hermes Desk Office** is a real-time, animated pixel-art virtual office built for **[Hermes Agent](https://github.com/NousResearch/hermes-agent)**. It turns your local Hermes sessions, profiles, subagents, and background processes into a living workspace where you can see at a glance what every agent is doing, inspect live transcripts, and send follow-up instructions directly from the browser.
 
+<img width="1909" height="955" alt="image" src="https://github.com/user-attachments/assets/5e051603-aa45-4178-b7b3-0480a7062717" />
+
 ## What It Does
 
 - **One Room per Project**: Each active project becomes a dedicated office room with its own desks and nameplate. Even if you launch Hermes from a parent workspace folder, Hermes Desk Office inspects tool calls and active processes to place each agent in the exact project folder you are working on.
