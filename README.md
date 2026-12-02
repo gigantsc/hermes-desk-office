@@ -1,14 +1,19 @@
 # Hermes Desk Office
 
-An animated pixel-art virtual office that visualizes your **Hermes Agent** sessions, subagents, background shell processes, tool calls, and token/cost metrics in real time.
+**Hermes Desk Office** is a real-time, animated pixel-art virtual office built for **[Hermes Agent](https://github.com/NousResearch/hermes-agent)**. It turns your local Hermes sessions, profiles, subagents, and background processes into a living workspace where you can see at a glance what every agent is doing, inspect live transcripts, and send follow-up instructions directly from the browser.
 
-## Features
+## What It Does
 
-- **Zero-config Hermes Agent discovery**: Automatically detects `HERMES_HOME` (`%LOCALAPPDATA%\hermes` on Windows, `~/.hermes` on Linux/macOS) and all named profiles under `profiles/*`.
-- **Real-time pixel-art office**: Shows main Hermes sessions, subagents (`parent_session_id`), active tool animations (`terminal`, `read_file`, `write_file`, `patch`, `search_files`, `web_search`, `browser_*`, `delegate_task`, `clarify`, etc.), and background processes (`processes.json`).
-- **Live Terminal & History**: Click any active agent or past session to stream its conversation, reasoning, tool inputs, and outputs directly from `state.db` (read-only).
-- **Send Messages from the UI**: Reply to active Hermes sessions directly from the office composer (`hermes chat --resume <id> -q ... -Q`).
-- **Zero external runtime dependencies**: Built with Node.js >= 22.12 (`node:sqlite`, `node:http`), TypeScript, and Vite.
+- **One Room per Project**: Each active project becomes a dedicated office room with its own desks and nameplate. Even if you launch Hermes from a parent workspace folder, Hermes Desk Office inspects tool calls and active processes to place each agent in the exact project folder you are working on.
+- **Zero-Config Discovery & Multi-Profile Support**: Automatically detects `HERMES_HOME` (`%LOCALAPPDATA%\hermes` on Windows, `~/.hermes` on Linux/macOS) and all named profiles under `profiles/*`, reading `state.db` in read-only mode with zero external runtime dependencies.
+- **Live Agent & Subagent Activity**:
+  - Tracks main sessions and delegated subagents (`delegate_task` via `parent_session_id`), showing real-time status (`working`, `waiting`, `shell`, `idle`, `done`).
+  - Maps Hermes tools (`terminal`, `read_file`, `write_file`, `patch`, `search_files`, `web_search`, `browser_*`, `clarify`, `mcp_*`, `todo`) to desk animations, speech bubbles, and activity feeds.
+  - Displays token usage, cost estimates, and active background shell jobs (`processes.json`).
+- **Living Office & Gamification**: While delegated subagents work at their desks, idle agents roam the building—grabbing coffee, watching TV, playing ping-pong or arcade games, and earning coins (`🪙`) for completed `todo` tasks (`+10`), finished turns (`+5`), and subagent deliveries (`+15`).
+- **Live Terminal & Session History**: Click any agent or browse past sessions to stream conversations, reasoning blocks, tool inputs, and command outputs directly from `state.db` via Server-Sent Events (SSE).
+- **Reply from the UI**: Send messages straight to any active Hermes session from the office composer (`hermes [-p <profile>] chat --resume <sessionId> -q ... -Q`).
+- **Day Timelapse & Activity Feed**: Review how your agents spent their day with the built-in timelapse player and real-time activity log.
 
 ## Quick Start
 
@@ -31,7 +36,6 @@ Then open `http://127.0.0.1:4747` in your browser.
 | `HABBLAUD_HERMES` | `1` | Set to `0` to disable the Hermes Agent source |
 | `HABBLAUD_HERMES_BIN` / `HERMES_BIN` | `hermes` in `PATH` | Path to the `hermes` executable for sending messages |
 | `HABBLAUD_PORT` | `4747` | HTTP + SSE server port |
-| `HABBLAUD_DEMO` | `0` | Set to `1` to run with simulated demo agents |
 
 ## Comunidade Inteligência Agêntica
 
