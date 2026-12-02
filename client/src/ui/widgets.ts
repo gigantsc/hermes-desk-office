@@ -136,10 +136,12 @@ export function updateShellActivityLine(el: HTMLElement, wait: ShellWait, now: n
   );
 }
 
-/** Nome do produto como logotipo em pixels (o texto fica para leitores de tela). */
+/** Nome do produto em duas linhas no canto superior esquerdo: Hermes / Desk Office. */
 export function wordmark(cls = 'ui-brand__name'): HTMLElement {
-  const el = h('span', { class: cls });
-  el.innerHTML = WORDMARK;
-  el.append(h('span', { class: 'ui-sr', text: 'Habblaud' }));
+  const el = h('span', { class: cls, attrs: { 'aria-label': 'Hermes Desk Office' } });
+  el.append(
+    h('span', { class: 'ui-brand__title', text: 'Hermes' }),
+    h('span', { class: 'ui-brand__subtitle', text: 'Desk Office' }),
+  );
   return el;
 }

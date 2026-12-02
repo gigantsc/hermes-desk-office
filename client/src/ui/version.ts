@@ -114,78 +114,57 @@ export class UpdateToaster implements UiComponent {
     } catch {
       // Sem armazenamento: avisa uma vez por página aberta.
     }
-    this.push({ id: `update:${s.latest}`, level: 'success', text: tr('Nova versão do Habblaud: v{0}. Veja as novidades e como atualizar em Configurações › Sobre.', [s.latest]), at: this.ctx.now() });
+    this.push({ id: `update:${s.latest}`, level: 'success', text: tr('Nova versão disponível: v{0}. Veja as novidades e como atualizar em Configurações › Sobre.', [s.latest]), at: this.ctx.now() });
   }
 }
+
+const GITHUB_REPO_URL = 'https://github.com/gigantsc/hermes-desk-office';
+const CTA_URL = 'https://inteligenciaagentica.com.br';
 
 /** Seção "Sobre" das configurações. */
 export class AboutGroup {
   readonly el: HTMLElement;
   private name: HTMLElement;
-  private status: HTMLElement;
-  private checkBtn: HTMLButtonElement;
-  private fresh: HTMLElement;
-  private notes: HTMLAnchorElement;
   private repo: HTMLAnchorElement;
-  private checking = false;
-  private failure: string | undefined;
+  private cta: HTMLAnchorElement;
 
   constructor(private ctx: UiContext) {
     this.name = h('strong', { class: 'ui-about__version' });
-    this.checkBtn = h('button', { class: 'ui-btn ui-btn--sm', type: 'button', text: tr('Verificar agora'), on: { click: () => void this.check() } });
-    this.status = h('p', { class: 'ui-about__status', role: 'status' });
-    this.notes = h('a', { class: 'ui-link-btn', attrs: { target: '_blank', rel: 'noopener noreferrer' } });
-    this.fresh = h(
-      'div',
-      { class: 'ui-about__new', hidden: true },
-      this.notes,
-      h(
-        'p',
-        { class: 'ui-set__hint' },
-        tr('Para atualizar, na pasta do Habblaud: '),
-        h('code', { class: 'ui-usage-setup__cmd', text: 'git pull' }),
-        tr(' e de novo '),
-        h('code', { class: 'ui-usage-setup__cmd', text: 'npm run docker:up' }),
-        tr(' (sem Docker: '),
-        h('code', { class: 'ui-usage-setup__cmd', text: 'npm run build && npm start' }),
-        ').',
-      ),
-    );
-    this.repo = h('a', { class: 'ui-link-btn', text: tr('Código no GitHub'), attrs: { target: '_blank', rel: 'noopener noreferrer' } });
+    this.repo = h('a', {
+      class: 'ui-link-btn',
+      text: tr('Código no GitHub'),
+      attrs: { href: GITHUB_REPO_URL, target: '_blank', rel: 'noopener noreferrer' },
+    }) as HTMLAnchorElement;
+    this.cta = h('a', {
+      class: 'ui-btn ui-btn--primary',
+      text: tr('Conheça a Inteligência Agêntica →'),
+      attrs: { href: CTA_URL, target: '_blank', rel: 'noopener noreferrer' },
+    }) as HTMLAnchorElement;
     this.el = h(
       'div',
       { class: 'ui-set-group ui-about', attrs: { id: 'ui-about' } },
       h('h3', { text: tr('Sobre'), tabIndex: -1 }),
-      h('div', { class: 'ui-about__head' }, h('span', { class: 'ui-about__name' }, 'Habblaud ', this.name), this.checkBtn),
-      this.status,
-      this.fresh,
+      h('div', { class: 'ui-about__head' }, h('span', { class: 'ui-about__name' }, 'Hermes Desk Office ', this.name)),
+      h('p', {
+        class: 'ui-set__hint',
+        text: tr('Escritório virtual em pixel art para acompanhar seus agentes do Hermes Agent em tempo real (licença MIT).'),
+      }),
       this.repo,
+      h(
+        'div',
+        { class: 'ui-about__cta', style: 'margin-top: 10px; display: flex; flex-direction: column; gap: 6px;' },
+        h('span', {
+          class: 'ui-set__hint',
+          text: tr('Quer dominar agentes de IA e automações na prática? Acesse inteligenciaagentica.com.br'),
+        }),
+        this.cta,
+      ),
     );
   }
 
   render(): void {
-    const info = versionInfo(this.ctx.store.liveSnapshot);
-    setHidden(this.el, !info);
-    if (!info) return;
-    const s = info.updates;
-    setText(this.name, `v${info.version}`);
-    const line = this.failure ? { tone: 'warn' as const, text: this.failure } : updateStatusLine(info.version, s, this.ctx.now());
-    setText(this.status, this.checking ? tr('Consultando o GitHub…') : line.text);
-    setVariant(this.status, 'is-', this.checking ? 'pending' : line.tone);
-    setHidden(this.checkBtn, !s || s.state === 'off');
-    this.checkBtn.disabled = this.checking || this.ctx.store.connection !== 'open';
-
-    const fresh = !!s?.available && !!s.latest;
-    setHidden(this.fresh, !fresh);
-    if (fresh) {
-      setText(this.notes, tr('Ver o que mudou na v{0}', [s!.latest]));
-      const url = safeGithubUrl(s!.url);
-      setHidden(this.notes, !url);
-      if (url) setAttr(this.notes, 'href', url);
-    }
-    const repoUrl = s?.repo ? safeGithubUrl(`https://github.com/${s.repo}`) : undefined;
-    setHidden(this.repo, !repoUrl);
-    if (repoUrl) setAttr(this.repo, 'href', repoUrl);
+    const info = versionInfo(this.ctx?.store?.liveSnapshot);
+    if (info?.version) setText(this.name, `v${info.version}`);
   }
 
   /** Rola até a seção e a destaca por um instante (clique no número da versão). */
@@ -194,21 +173,5 @@ export class AboutGroup {
     this.el.classList.remove('is-highlight');
     void this.el.offsetWidth;
     this.el.classList.add('is-highlight');
-  }
-
-  private async check(): Promise<void> {
-    if (this.checking) return;
-    this.checking = true;
-    this.failure = undefined;
-    this.render();
-    try {
-      if (!(await this.ctx.store.checkUpdates())) this.failure = tr('Não deu para falar com o servidor do Habblaud.');
-    } catch {
-      this.failure = tr('Não deu para falar com o servidor do Habblaud.');
-    } finally {
-      this.checking = false;
-      this.render();
-      this.ctx.invalidate();
-    }
   }
 }

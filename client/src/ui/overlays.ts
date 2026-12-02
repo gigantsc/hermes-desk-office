@@ -48,8 +48,8 @@ export class Splash implements UiComponent {
     }
     const waited = performance.now() - this.startedAt;
     let text = tr('Conectando ao escritório…');
-    if (waited > DISCONNECTED_BANNER_MS) text = tr('O servidor do Habblaud não responde. Confira se ele está rodando (npm run dev ou npm start); seguimos tentando.');
-    else if (store.connection === 'closed') text = tr('Não foi possível conectar ao servidor do Habblaud. Tentando de novo…');
+    if (waited > DISCONNECTED_BANNER_MS) text = tr('O servidor do Hermes Desk Office não responde. Confira se ele está rodando (npm run dev ou npm start); seguimos tentando.');
+    else if (store.connection === 'closed') text = tr('Não foi possível conectar ao servidor do Hermes Desk Office. Tentando de novo…');
     setText(this.text, text);
     // Reavalia o texto mesmo sem eventos novos.
     this.tick ??= setTimeout(() => {
@@ -59,13 +59,9 @@ export class Splash implements UiComponent {
   }
 }
 
-/** Conectado e sem nenhuma sessão: o cartão "escritório vazio" aparece (e os painéis não repetem o aviso). */
-export function officeIsEmpty(ctx: UiContext): boolean {
-  const { store } = ctx;
-  const snap = store.snapshot;
-  const connected = store.connection === 'open' || store.connection === 'mock';
-  // No timelapse, um momento sem ninguém não é "abra o Claude Code (ou o Codex)".
-  return connected && !store.replaying && !!snap && snap.agents.length === 0 && snap.rooms.length === 0;
+/** Mantido desativado: sem overlay de escritório vazio nem botão de demonstração. */
+export function officeIsEmpty(_ctx: UiContext): boolean {
+  return false;
 }
 
 export class EmptyState implements UiComponent {
@@ -172,8 +168,8 @@ export class ConnectionBanner implements UiComponent {
     setText(
       this.text,
       store.snapshot
-        ? tr('Sem conexão com o servidor do Habblaud há algum tempo. O escritório mostra o último estado conhecido.')
-        : tr('O servidor do Habblaud não responde. Confira se ele está rodando (npm run dev ou npm start).'),
+        ? tr('Sem conexão com o servidor do Hermes Desk Office há algum tempo. O escritório mostra o último estado conhecido.')
+        : tr('O servidor do Hermes Desk Office não responde. Confira se ele está rodando (npm run dev ou npm start).'),
     );
     const next = store.nextRetryAt;
     const secs = next === null ? 0 : Math.max(1, Math.ceil((next - Date.now()) / 1000));
