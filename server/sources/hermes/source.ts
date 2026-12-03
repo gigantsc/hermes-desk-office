@@ -59,7 +59,7 @@ const DEFAULT_POLL_MS = 1_000;
 const DEFAULT_RECENT_WINDOW_MS = 48 * 3_600_000;
 const WORKING_RECENT_MS = 120_000;
 const REFRESH_HOMES_MS = 30_000;
-const TEAM_ROOM_NAME = 'Equipe Hermes';
+const SOCIAL_ROOM_ID = 'social:lounge';
 
 function isGenericHomePath(p: string, hermesDir: string, userHome: string): boolean {
   const norm = resolve(p).toLowerCase();
@@ -316,15 +316,21 @@ export class HermesSource implements AgentSource {
           const existing = this.tracked.get(agentId);
           const seedRows = !existing ? queryLatestSessionMessages(db, s.id, 30) : undefined;
           const userHome = this.opts.home || homedir();
-          const teamRoomPath = join(userHome, '.hermes-desk-office', TEAM_ROOM_NAME);
           let cwd: string;
+          let virtualRoom = false;
           if (existing) {
             cwd = existing.cwd;
           } else if (residentIds.has(s.id)) {
-            cwd = teamRoomPath;
+            cwd = SOCIAL_ROOM_ID;
+            virtualRoom = true;
           } else {
-            const resolved = resolveHermesProjectCwd(s, seedRows ?? [], sessionProcs, teamRoomPath);
-            cwd = isGenericHomePath(resolved, home.dir, userHome) ? teamRoomPath : resolved;
+            const resolved = resolveHermesProjectCwd(s, seedRows ?? [], sessionProcs, SOCIAL_ROOM_ID);
+            if (resolved === SOCIAL_ROOM_ID || isGenericHomePath(resolved, home.dir, userHome)) {
+              cwd = SOCIAL_ROOM_ID;
+              virtualRoom = true;
+            } else {
+              cwd = resolved;
+            }
           }
           const startedAt = toMs(s.started_at, nowMs);
           const lastAt = toMs(s.last_activity_at ?? s.started_at, nowMs);
@@ -338,6 +344,7 @@ export class HermesSource implements AgentSource {
                 account: accountId,
                 sessionId: s.id,
                 cwd,
+                virtualRoom,
                 role: home.profile ? `Hermes (${home.profile})` : 'Hermes Agent',
                 startedAt,
                 status,

@@ -1240,8 +1240,9 @@ export class Sim {
     return true;
   }
 
-  /** Sem sala ainda (aguardando slot): espera na recepção. */
+  /** Sem sala ainda (ou agente em vida social): passeia na copa/lounge ou aguarda na recepção. */
   private planLobby(ch: Character, room: RoomState | undefined): boolean {
+    if (!room && ch.mode === 'idle' && this.planOuting(ch, this.now)) return true;
     const t = this.lobbyTile(ch);
     ch.queue.push(
       { t: 'go', tx: t.x, ty: t.y },

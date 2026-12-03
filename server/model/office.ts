@@ -103,6 +103,8 @@ export interface MainInput {
   account: string;
   sessionId: string;
   cwd: string;
+  /** Quando true, não cria uma sala física para `cwd` (agente fica apenas na vida social). */
+  virtualRoom?: boolean;
   role: string;
   startedAt: number;
   status: AgentStatus;
@@ -322,8 +324,8 @@ export class Office {
       this.setStatus(p.id, p.status, p.waitingFor);
       return;
     }
-    const roomId = normalizeCwd(p.cwd);
-    this.ensureRoom(roomId, now);
+    const roomId = p.virtualRoom ? p.cwd : normalizeCwd(p.cwd);
+    if (!p.virtualRoom) this.ensureRoom(roomId, now);
     const chosen = this.roomCharacter(roomId, p.id, p.sessionId);
     // A mesma sessão retomada noutro processo (ex.: "Assumir aqui") mantém o nome, mesmo com o processo antigo
     // ainda saindo do escritório.
