@@ -726,3 +726,62 @@ export function extractHermesTasks(rows: readonly HermesMessageRow[]): TaskItem[
   }
   return latest;
 }
+
+const contextLengthCache = new Map<string, { mtimeMs: number; lengths: Map<string, number> }>();
+
+/** Looks up the context window size for a Hermes model (from context_length_cache.yaml or sensible defaults). */
+export function contextMaxForModel(model: string | null | undefined, homeDir: string): number {
+  const m = (model ?? '').trim();
+  if (m) {
+    const cacheFile = join(homeDir, 'context_length_cache.yaml');
+    try {
+      if (existsSync(cacheFile)) {
+        const st = statSync(cacheFile);
+        let cached = contextLengthCache.get(cacheFile);
+        if (!cached || cached.mtimeMs !== st.mtimeMs) {
+          const lengths = new Map<string, number>();
+          const lines = readFileSync(cacheFile, 'utf8').split(/\r?\n/);
+          for (const line of lines) {
+            const match = /^\s+(.+?):\s+(\d+)\s*$/.exec(line);
+            if (match) {
+              const key = match[1].trim().replace(/^["']|["']$/g, '').split('@')[0];
+              const val = Number.parseInt(match[2], 10);
+              if (key && Number.isFinite(val) && val > 0) lengths.set(key.toLowerCase(), val);
+            }
+          }
+          cached = { mtimeMs: st.mtimeMs, lengths };
+          contextLengthCache.set(cacheFile, cached);
+        }
+        const hit = cached.lengths.get(m.toLowerCase());
+        if (hit) return hit;
+      }
+    } catch {
+      // Ignore unreadable cache file
+    }
+
+    const lower = m.toLowerCase();
+    if (lower.includes('gemini')) return 1_000_000;
+    if (lower.includes('claude')) return 200_000;
+    if (lower.includes('gpt-4.1')) return 1_000_000;
+    if (lower.includes('gpt-5') || lower.includes('o1') || lower.includes('o3') || lower.includes('o4')) return 200_000;
+  }
+  return 128_000;
+}
+
+/** Estimates active context tokens from non-compacted messages in state.db (~4 chars/token + system prompt). */
+export function querySessionContextUsed(db: DatabaseSync, sessionId: string): number {
+  try {
+    const row = db
+      .prepare(
+        `SELECT SUM(LENGTH(COALESCE(content, '')) + LENGTH(COALESCE(tool_calls, '')) + LENGTH(COALESCE(reasoning_content, ''))) as chars
+         FROM messages
+         WHERE session_id = ? AND COALESCE(compacted, 0) = 0`,
+      )
+      .get(sessionId) as { chars: number | null } | undefined;
+    const chars = row?.chars ?? 0;
+    if (chars <= 0) return 0;
+    return Math.round(chars / 4) + 2_000;
+  } catch {
+    return 0;
+  }
+}

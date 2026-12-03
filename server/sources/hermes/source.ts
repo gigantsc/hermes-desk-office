@@ -8,6 +8,7 @@ import type { Office } from '../../model/office';
 import type { ConversationSource } from '../../http/terminal';
 import type { AgentSource } from '../source';
 import {
+  contextMaxForModel,
   extractHermesTasks,
   hermesMessagesToActivities,
   openHermesDb,
@@ -15,6 +16,7 @@ import {
   processesToShellJobs,
   queryActiveSessions,
   queryLatestSessionMessages,
+  querySessionContextUsed,
   querySessionMessages,
   readHermesProcesses,
   resolveHermesProjectCwd,
@@ -60,7 +62,7 @@ function toMs(epochSec: number | null | undefined, fallback: number): number {
   return epochSec > 1e12 ? Math.round(epochSec) : Math.round(epochSec * 1000);
 }
 
-function buildStats(row: HermesSessionRow, subagentCount: number): AgentStats {
+function buildStats(row: HermesSessionRow, subagentCount: number, contextUsed: number, contextMax: number): AgentStats {
   const tokensIn =
     (row.input_tokens ?? 0) +
     (row.cache_read_tokens ?? 0) +
@@ -73,6 +75,7 @@ function buildStats(row: HermesSessionRow, subagentCount: number): AgentStats {
     tokensOut,
     ...(typeof cost === 'number' && Number.isFinite(cost) && cost > 0 ? { costUSD: cost } : {}),
     subagents: subagentCount,
+    ...(contextMax > 0 ? { contextUsed, contextMax } : {}),
   };
 }
 
@@ -376,10 +379,12 @@ export class HermesSource implements AgentSource {
 
           const currentTasks = this.tracked.get(agentId)?.tasks ?? [];
           const rawTitle = s.display_name || s.title;
+          const ctxUsed = querySessionContextUsed(db, s.id);
+          const ctxMax = contextMaxForModel(s.model, home.dir);
           this.opts.office.applyTranscript(agentId, {
             title: rawTitle ? maskSecrets(rawTitle) : undefined,
             tasks: currentTasks,
-            stats: buildStats(s, subCounts.get(s.id) ?? 0),
+            stats: buildStats(s, subCounts.get(s.id) ?? 0, ctxUsed, ctxMax),
             model: s.model || undefined,
             gitBranch: s.git_branch || undefined,
             firstAt: startedAt,

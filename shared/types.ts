@@ -126,6 +126,10 @@ export interface AgentStats {
   linesRemoved?: number;
   /** Total de subagentes disparados por este agente. */
   subagents: number;
+  /** Tokens estimados atualmente na janela de contexto. */
+  contextUsed?: number;
+  /** Tamanho máximo da janela de contexto do modelo. */
+  contextMax?: number;
 }
 
 export interface AgentInfo {

@@ -258,6 +258,9 @@ class AgentView {
   /** Quantos itens da linha do tempo aparecem agora. */
   private timelineShown = TIMELINE_STEP;
   private stats: KvList<StatKey>;
+  private ctxBox: HTMLElement;
+  private ctxText: HTMLElement;
+  private ctxBar: HTMLElement;
   private social: SocialSection;
   readonly character: CharacterEditor;
   private sessionValue: HTMLElement;
@@ -400,7 +403,15 @@ class AgentView {
       ['duration', tr('Duração')],
       ['bg', tr('Execução')],
     ]);
-    const statsSec = section(tr('Estatísticas'), this.stats.el);
+    this.ctxText = h('span', { class: 'ui-tasks__text' });
+    this.ctxBar = createProgress(tr('Janela de contexto'));
+    this.ctxBox = h(
+      'div',
+      { class: 'ui-tasks', hidden: true, style: 'margin-top: 8px;' },
+      h('div', { class: 'ui-tasks__head' }, h('span', { class: 'ui-tasks__label', text: tr('Janela de contexto') }), this.ctxText),
+      this.ctxBar,
+    );
+    const statsSec = section(tr('Estatísticas'), this.stats.el, this.ctxBox);
     this.codexHint = h('p', { class: 'ui-codex-hint', hidden: true }, ...richText(CODEX_LIVE_HINT));
 
     this.el = h(
@@ -753,6 +764,15 @@ class AgentView {
     st.set('start', formatDateTime(a.startedAt));
     st.set('duration', formatDuration(now - a.startedAt));
     st.set('bg', a.background ? tr('Em segundo plano') : null);
+
+    const hasCtx = typeof s.contextMax === 'number' && s.contextMax > 0 && typeof s.contextUsed === 'number';
+    setHidden(this.ctxBox, !hasCtx);
+    if (hasCtx) {
+      const pct = Math.min(100, Math.round((s.contextUsed! / s.contextMax!) * 100));
+      setText(this.ctxText, `${pct}% (${formatTokens(s.contextUsed!)} / ${formatTokens(s.contextMax!)})`);
+      updateProgress(this.ctxBar, pct, 100);
+      this.ctxBar.style.setProperty('--bar', pct >= 85 ? 'var(--st-error, #e06c75)' : pct >= 65 ? 'var(--st-wait, #e5c07b)' : 'var(--st-work, #5cc97b)');
+    }
   }
 }
 

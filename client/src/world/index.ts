@@ -222,7 +222,19 @@ export function createWorld(canvas: HTMLCanvasElement, store: OfficeStore, o: Cr
 
   const detachInput = attachInput(canvas, camera, {
     pick,
-    click: (hit, at) => (visitMode ? visitClick(hit, at) : setSelection(hit)),
+    click: (hit, at) => {
+      if (!visitMode) {
+        const w = camera.screenToWorld(at.x, at.y);
+        if (renderer.pet.hitTest(w.x, w.y)) {
+          if (renderer.pet.interact(Date.now())) {
+            renderer.particles.sparkle(renderer.pet.x, renderer.pet.y - 6);
+          }
+          return;
+        }
+      }
+      if (visitMode) visitClick(hit, at);
+      else setSelection(hit);
+    },
     doubleClick: (hit) => {
       if (hit?.type === 'agent') {
         setSelection(hit);
