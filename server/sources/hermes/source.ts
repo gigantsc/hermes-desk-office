@@ -1,5 +1,7 @@
 // Hermes Agent source (AgentSource 'hermes'): observes active Hermes sessions, subagents,
 // background shell processes, and tool activities from HERMES_HOME/state.db & processes.json.
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import type { AgentStats, AgentStatus, SourceInfo, TaskItem } from '../../../shared/types';
 import { maskSecrets } from '../../../shared/activity';
 import { tr } from '../../../shared/i18n';
@@ -57,6 +59,15 @@ const DEFAULT_POLL_MS = 1_000;
 const DEFAULT_RECENT_WINDOW_MS = 48 * 3_600_000;
 const WORKING_RECENT_MS = 120_000;
 const REFRESH_HOMES_MS = 30_000;
+const TEAM_ROOM_NAME = 'Equipe Hermes';
+
+function isGenericHomePath(p: string, hermesDir: string, userHome: string): boolean {
+  const norm = resolve(p).toLowerCase();
+  if (norm === resolve(userHome).toLowerCase()) return true;
+  if (norm === resolve(hermesDir).toLowerCase()) return true;
+  if (norm.includes(`${join('hermes', 'profiles').toLowerCase()}`)) return true;
+  return false;
+}
 
 function toMs(epochSec: number | null | undefined, fallback: number): number {
   if (typeof epochSec !== 'number' || !Number.isFinite(epochSec) || epochSec <= 0) return fallback;
@@ -261,9 +272,11 @@ export class HermesSource implements AgentSource {
 
         // Process mains first so subagents always find their parent in Office.
         const mains = sessions.filter((s) => !s.parent_session_id);
+        const residentIds = new Set<string>();
         if (home.profile && mains.length === 0) {
           const resident = queryLatestProfileSession(db);
           if (resident) {
+            residentIds.add(resident.id);
             mains.push({ ...resident, ended_at: null });
           }
         }
@@ -302,9 +315,17 @@ export class HermesSource implements AgentSource {
 
           const existing = this.tracked.get(agentId);
           const seedRows = !existing ? queryLatestSessionMessages(db, s.id, 30) : undefined;
-          const cwd = existing
-            ? existing.cwd
-            : resolveHermesProjectCwd(s, seedRows ?? [], sessionProcs, home.dir);
+          const userHome = this.opts.home || homedir();
+          const teamRoomPath = join(userHome, '.hermes-desk-office', TEAM_ROOM_NAME);
+          let cwd: string;
+          if (existing) {
+            cwd = existing.cwd;
+          } else if (residentIds.has(s.id)) {
+            cwd = teamRoomPath;
+          } else {
+            const resolved = resolveHermesProjectCwd(s, seedRows ?? [], sessionProcs, teamRoomPath);
+            cwd = isGenericHomePath(resolved, home.dir, userHome) ? teamRoomPath : resolved;
+          }
           const startedAt = toMs(s.started_at, nowMs);
           const lastAt = toMs(s.last_activity_at ?? s.started_at, nowMs);
 
