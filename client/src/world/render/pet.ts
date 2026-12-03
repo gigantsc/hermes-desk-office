@@ -1,58 +1,105 @@
-// Cute clickable pixel-art office cat roaming the reception, copa, and lounge.
+// Clickable pixel-art office cat that navigates around walls and furniture using WalkGrid + A*.
 import { TILE } from '../constants';
+import { PathFinder } from '../path/astar';
+import type { WalkGrid } from '../path/grid';
 
-interface Point {
-  x: number;
-  y: number;
+interface TilePoint {
+  tx: number;
+  ty: number;
 }
 
-const WAYPOINTS: readonly Point[] = [
-  { x: 6.5 * TILE, y: 8.5 * TILE }, // Reception
-  { x: 9.5 * TILE, y: 7.5 * TILE }, // Reception desk area
-  { x: 12.5 * TILE, y: 9.0 * TILE }, // Reception lounge
-  { x: 18.5 * TILE, y: 8.5 * TILE }, // Copa entrance
-  { x: 22.0 * TILE, y: 7.5 * TILE }, // Copa table
-  { x: 20.5 * TILE, y: 18.5 * TILE }, // Lounge
-  { x: 24.5 * TILE, y: 19.5 * TILE }, // Lounge sofa
+const WAYPOINTS: readonly TilePoint[] = [
+  { tx: 6, ty: 8 }, // Reception
+  { tx: 10, ty: 7 }, // Reception desk area
+  { tx: 12, ty: 9 }, // Reception lounge
+  { tx: 18, ty: 8 }, // Copa entrance
+  { tx: 22, ty: 7 }, // Copa table
+  { tx: 20, ty: 18 }, // Lounge
+  { tx: 24, ty: 19 }, // Lounge sofa
 ];
 
-const WALK_SPEED = 18; // world px / sec
+const WALK_SPEED = 20; // world px / sec
 const HEART_DURATION_MS = 2200;
 
 /**
- * Animated pixel-art office cat that wanders the core areas and reacts with hearts when clicked.
+ * Animated pixel-art office cat that wanders walkable tiles via A* and reacts with hearts when clicked.
  */
 export class OfficePet {
-  x = WAYPOINTS[0].x;
-  y = WAYPOINTS[0].y;
-  private targetIdx = 1;
+  x = (WAYPOINTS[0].tx + 0.5) * TILE;
+  y = (WAYPOINTS[0].ty + 0.5) * TILE;
+  private targetIdx = 0;
   private facing: 1 | -1 = 1;
   private state: 'walk' | 'sit' = 'sit';
   private stateUntil = 0;
   private walkPhase = 0;
   private heartUntil = 0;
   private lastInteractAt = 0;
+  private path: number[] = [];
+  private pathCursor = 0;
+  private finder: PathFinder | null = null;
+  private lastGrid: WalkGrid | null = null;
 
-  /** Advances the cat's autonomous wandering and idle/sitting cycle. */
-  update(dt: number, now: number): void {
+  /** Advances the cat's autonomous wandering using the building's walkable grid. */
+  update(dt: number, now: number, grid?: WalkGrid): void {
+    if (grid && grid !== this.lastGrid) {
+      this.lastGrid = grid;
+      if (!this.finder) this.finder = new PathFinder(grid);
+      else this.finder.setGrid(grid);
+
+      // Snap to nearest walkable tile if layout resized or cat is on a blocked tile.
+      const curTx = Math.floor(this.x / TILE);
+      const curTy = Math.floor(this.y / TILE);
+      if (!grid.walkable(curTx, curTy)) {
+        const free = grid.nearestWalkable(curTx, curTy);
+        if (free) {
+          this.x = (free.x + 0.5) * TILE;
+          this.y = (free.y + 0.5) * TILE;
+        }
+        this.path.length = 0;
+        this.pathCursor = 0;
+        this.state = 'sit';
+        this.stateUntil = now + 1500;
+      }
+    }
+
     if (this.state === 'sit') {
       if (this.stateUntil === 0) this.stateUntil = now + 3500;
-      if (now >= this.stateUntil) {
-        this.targetIdx = (this.targetIdx + 1 + Math.floor((now / 997) % (WAYPOINTS.length - 1))) % WAYPOINTS.length;
-        this.state = 'walk';
+      if (now >= this.stateUntil && grid && this.finder) {
+        this.pickNextPath(grid, now);
       }
       return;
     }
 
-    const target = WAYPOINTS[this.targetIdx];
-    const dx = target.x - this.x;
-    const dy = target.y - this.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist < 1.5) {
-      this.x = target.x;
-      this.y = target.y;
+    if (this.pathCursor >= this.path.length) {
       this.state = 'sit';
       this.stateUntil = now + 4000 + (Math.floor(now) % 4000);
+      return;
+    }
+
+    const nextTx = this.path[this.pathCursor];
+    const nextTy = this.path[this.pathCursor + 1];
+    if (grid && !grid.walkable(nextTx, nextTy)) {
+      this.path.length = 0;
+      this.pathCursor = 0;
+      this.state = 'sit';
+      this.stateUntil = now + 1000;
+      return;
+    }
+
+    const wx = (nextTx + 0.5) * TILE;
+    const wy = (nextTy + 0.5) * TILE;
+    const dx = wx - this.x;
+    const dy = wy - this.y;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist < 1.2) {
+      this.x = wx;
+      this.y = wy;
+      this.pathCursor += 2;
+      if (this.pathCursor >= this.path.length) {
+        this.state = 'sit';
+        this.stateUntil = now + 4000 + (Math.floor(now) % 4000);
+      }
       return;
     }
 
@@ -61,6 +108,30 @@ export class OfficePet {
     this.y += (dy / dist) * step;
     if (Math.abs(dx) > 0.2) this.facing = dx >= 0 ? 1 : -1;
     this.walkPhase += dt * 7;
+  }
+
+  private pickNextPath(grid: WalkGrid, now: number): void {
+    if (!this.finder) return;
+    const sx = Math.floor(this.x / TILE);
+    const sy = Math.floor(this.y / TILE);
+    const start = grid.walkable(sx, sy) ? { x: sx, y: sy } : grid.nearestWalkable(sx, sy);
+    if (!start) {
+      this.stateUntil = now + 2000;
+      return;
+    }
+
+    for (let attempt = 0; attempt < WAYPOINTS.length; attempt++) {
+      this.targetIdx = (this.targetIdx + 1 + ((Math.floor(now) + attempt) % (WAYPOINTS.length - 1))) % WAYPOINTS.length;
+      const wp = WAYPOINTS[this.targetIdx];
+      const goal = grid.walkable(wp.tx, wp.ty) ? { x: wp.tx, y: wp.ty } : grid.nearestWalkable(wp.tx, wp.ty);
+      if (!goal || (goal.x === start.x && goal.y === start.y)) continue;
+      if (this.finder.find(start.x, start.y, goal.x, goal.y, this.path) && this.path.length >= 2) {
+        this.pathCursor = 0;
+        this.state = 'walk';
+        return;
+      }
+    }
+    this.stateUntil = now + 2500;
   }
 
   /** Returns true if a world coordinate hits the cat's clickable bounding box. */

@@ -492,7 +492,7 @@ export class Renderer {
     // ---- espera de shell: teias de aranha, confete/pipoca/chuva (por cima das entidades)
     this.drawCobwebs(now);
     this.drainEffects(now);
-    this.pet.update(dt, now);
+    this.pet.update(dt, now, this.sim.building.grid);
     this.pet.draw(ctx, now);
     this.roomFx.emit(this.particles, this.sim, now, dt, view);
     this.particles.update(dt);
