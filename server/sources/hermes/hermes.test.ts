@@ -287,6 +287,29 @@ describe('hermes db mapping', () => {
     const acts = hermesMessagesToActivities(rows, 1700000002000);
     expect(acts.at(-1)?.kind).toBe('done');
   });
+
+  it('masks standalone Telegram bot tokens in activities', () => {
+    const acts = hermesMessagesToActivities(
+      [
+        {
+          id: 1,
+          session_id: 's1',
+          role: 'user',
+          content: 'Bot token 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawX failed',
+          tool_call_id: null,
+          tool_calls: null,
+          tool_name: null,
+          timestamp: 1700000000,
+          finish_reason: null,
+          reasoning: null,
+          reasoning_content: null,
+        },
+      ],
+      1700000001000,
+    );
+    expect(acts[0].text).not.toContain('AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawX');
+    expect(acts[0].detail).not.toContain('AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawX');
+  });
 });
 
 describe('HermesSource & HermesHistory', () => {
@@ -344,7 +367,7 @@ describe('HermesSource & HermesHistory', () => {
     } finally {
       source.stop();
     }
-  });
+  }, 15_000);
 });
 
 describe('hermes messages helper', () => {

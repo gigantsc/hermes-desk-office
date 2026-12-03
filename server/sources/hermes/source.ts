@@ -1,6 +1,7 @@
 // Hermes Agent source (AgentSource 'hermes'): observes active Hermes sessions, subagents,
 // background shell processes, and tool activities from HERMES_HOME/state.db & processes.json.
 import type { AgentStats, AgentStatus, SourceInfo, TaskItem } from '../../../shared/types';
+import { maskSecrets } from '../../../shared/activity';
 import { tr } from '../../../shared/i18n';
 import type { AccountsService } from '../../accounts/service';
 import type { Office } from '../../model/office';
@@ -374,8 +375,9 @@ export class HermesSource implements AgentSource {
           }
 
           const currentTasks = this.tracked.get(agentId)?.tasks ?? [];
+          const rawTitle = s.display_name || s.title;
           this.opts.office.applyTranscript(agentId, {
-            title: s.display_name || s.title || undefined,
+            title: rawTitle ? maskSecrets(rawTitle) : undefined,
             tasks: currentTasks,
             stats: buildStats(s, subCounts.get(s.id) ?? 0),
             model: s.model || undefined,

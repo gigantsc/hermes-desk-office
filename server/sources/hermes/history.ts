@@ -1,5 +1,6 @@
 // HistoryProvider for Hermes Agent sessions stored in state.db.
 import type { RecentSession } from '../../../shared/types';
+import { maskSecrets } from '../../../shared/activity';
 import { tr } from '../../../shared/i18n';
 import { HISTORY_LIMIT, HISTORY_MAX_AGE_MS } from '../history';
 import type { HistoryProvider, HistoryResolveResult } from '../source';
@@ -62,7 +63,8 @@ export class HermesHistory implements HistoryProvider {
         for (const r of rows) {
           const lastAt = toMs(r.last_activity_at ?? r.started_at, now);
           const agentId = this.opts.openAgentOf(acc.id, r.id);
-          const title = r.display_name || r.title || undefined;
+          const rawTitle = r.display_name || r.title;
+          const title = rawTitle ? maskSecrets(rawTitle) : undefined;
           const project = r.cwd ? encodeCwd(r.cwd) : 'hermes';
           const item: RecentSession = {
             account: acc.id,

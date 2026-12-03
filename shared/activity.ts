@@ -96,6 +96,8 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/(\bhttps?:\/\/hooks\.slack\.com\/services\/)T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+/gi, '$1***'],
   [/(\bhttps?:\/\/(?:discordapp|discord)\.com\/api\/webhooks\/)\d+\/[A-Za-z0-9_-]+/gi, '$1***'],
   [/(\bhttps?:\/\/api\.telegram\.org\/bot)\d+:[A-Za-z0-9_-]+/gi, '$1***'],
+  // Token solto de bot do Telegram (<bot_id>:<secret>).
+  [/\b\d{8,12}:[A-Za-z0-9_-]{30,}\b/g, '***'],
   // curl -u usuario:senha / --user usuario:senha.
   [/((?:^|\s)(?:-u|--user)\s+['"]?[^\s:'"]+:)[^\s'"]+/g, '$1***'],
   // --token X, --password=X, --api-key X...
