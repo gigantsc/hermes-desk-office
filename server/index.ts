@@ -502,45 +502,14 @@ server.listen(config.port, config.host, () => {
   else log.info(tr('   Terminal: desligado ({0}).', [terminalOffReason(process.env, config.host, config.inDocker)]));
   log.info(
     !spawn
-      ? tr('   Novo agente: desligado ({0}).', [!ptyOptIn ? tr('ligue com HABBLAUD_PTY=1') : tr('mesma trava das mensagens')])
-      : config.inDocker
-        ? tr('   Novo agente: ligado, pelo auxiliar do host (deixe npm run codex:bridge rodando no computador).')
-        : spawnBin
-          ? tr('   Novo agente: ligado ({0} --bg; pasta ainda não confiável abre no app do Claude).', [spawnBin])
-          : tr('   Novo agente: ligado, só pelo app do Claude (claude não encontrado no PATH).'),
+      ? tr('   Novo agente: desligado ({0}).', [tr('binário `hermes` não encontrado ou acesso remoto')])
+      : tr('   Novo agente: ligado ({0}).', [hermesBin ?? 'hermes']),
   );
   log.info(timeline ? tr('   Linha do tempo (timelapse): gravando em {0}.', [timelineDir]) : tr('   Linha do tempo (timelapse): gravação desligada (HABBLAUD_TIMELINE).'));
-  log.info(tr('   Responder pelo escritório: {0}.', [config.terminal ? tr('ligado (precisa do mod: npm run mod:install; ou do hook antigo: npm run hooks:install)') : tr('desligado (mesma trava do terminal)')]));
   log.info(
     config.messages
-      ? tr('   Mensagens pelo escritório: ligadas (precisa do plugin habblaud-mensagens: npm run mod:install).')
+      ? tr('   Mensagens pelo escritório: ligadas ({0}).', [hermesBin ?? tr('binário `hermes` não encontrado')])
       : tr('   Mensagens pelo escritório: desligadas ({0}).', [messagesOffReason(process.env, config.host, config.inDocker)]),
-  );
-  if (config.messages) {
-    log.info(
-      codexBin
-        ? tr('   Mensagens ao Codex: pelo codex queue ({0}).', [codexBin])
-        : config.inDocker
-          ? tr('   Mensagens ao Codex: pelo auxiliar do host (deixe npm run codex:bridge rodando no Mac).')
-          : tr('   Mensagens ao Codex: sem o binário do Codex (codex no PATH ou HABBLAUD_CODEX_BIN); o auxiliar npm run codex:bridge também serve.'),
-    );
-  }
-  if (config.world.warning) log.warn(`   ${config.world.warning}.`);
-  log.info(
-    !world
-      ? tr('   Habblaud World: escondido (HABBLAUD_WORLD=0).')
-      : !config.world.url
-        ? tr('   Habblaud World: desligado (HABBLAUD_WORLD_URL recusada).')
-        : tr('   Habblaud World: {0}, conta neste computador: {1}{2}.', [
-            config.world.defaultUrl ? tr('{0} (padrão)', [config.world.url]) : config.world.url,
-            world.state(),
-            config.terminal ? '' : tr(' (só leitura: a trava do terminal está desligada)'),
-          ]),
-  );
-  log.info(
-    updates.enabled
-      ? tr('   Versão nova: verificando as releases de github.com/{0} a cada 6 h.', [config.repo])
-      : tr('   Versão nova: verificação desligada ({0}).', [config.repo ? 'HABBLAUD_UPDATE_CHECK' : tr('package.json sem repositório no GitHub')]),
   );
 });
 
