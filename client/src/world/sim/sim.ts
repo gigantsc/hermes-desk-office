@@ -87,7 +87,7 @@ const INITIAL_LOUNGE_SHARE = 0.15;
 /** Só quem está ocioso há pelo menos isto pode começar descansando (quem acabou de parar volta logo). */
 const INITIAL_LOUNGE_MIN_IDLE_MS = 90_000;
 /** Ninguém sai para passear nos primeiros segundos depois de abrir a página. */
-const INITIAL_OUTING_DELAY_MS = 5_000;
+const INITIAL_OUTING_DELAY_MS = 2_000;
 const ENTER_MS = 180;
 
 function between(rng: () => number, a: number, b: number): number {

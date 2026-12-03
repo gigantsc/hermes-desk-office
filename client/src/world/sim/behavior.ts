@@ -103,8 +103,8 @@ export function pickIdleActivity(
 
 const SIT_RANGE: Record<WorldOptions['liveliness'], [number, number]> = {
   calm: [16_000, 42_000],
-  normal: [6_000, 20_000],
-  lively: [3_000, 10_000],
+  normal: [3_000, 10_000],
+  lively: [2_000, 6_000],
 };
 
 /** Quanto tempo o ocioso fica sentado na mesa antes do próximo passeio. */

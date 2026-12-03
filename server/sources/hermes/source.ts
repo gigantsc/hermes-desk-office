@@ -15,6 +15,7 @@ import {
   parseToolCalls,
   processesToShellJobs,
   queryActiveSessions,
+  queryLatestProfileSession,
   queryLatestSessionMessages,
   querySessionContextUsed,
   querySessionMessages,
@@ -53,7 +54,7 @@ interface TrackedAgent {
 }
 
 const DEFAULT_POLL_MS = 1_000;
-const DEFAULT_RECENT_WINDOW_MS = 12 * 3_600_000;
+const DEFAULT_RECENT_WINDOW_MS = 48 * 3_600_000;
 const WORKING_RECENT_MS = 120_000;
 const REFRESH_HOMES_MS = 30_000;
 
@@ -260,6 +261,12 @@ export class HermesSource implements AgentSource {
 
         // Process mains first so subagents always find their parent in Office.
         const mains = sessions.filter((s) => !s.parent_session_id);
+        if (home.profile && mains.length === 0) {
+          const resident = queryLatestProfileSession(db);
+          if (resident) {
+            mains.push({ ...resident, ended_at: null });
+          }
+        }
         const subs = sessions.filter((s) => !!s.parent_session_id);
 
         for (const s of [...mains, ...subs]) {

@@ -303,6 +303,27 @@ export function queryActiveSessions(
   return { sessions, activeLeaseIds };
 }
 
+/** Returns the most recent main session for a profile (used to keep profile agents alive in idle/social mode). */
+export function queryLatestProfileSession(db: DatabaseSync): HermesSessionRow | undefined {
+  try {
+    return db
+      .prepare(
+        `SELECT id, source, model, parent_session_id, started_at, ended_at, last_activity_at,
+                message_count, tool_call_count, input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens, estimated_cost_usd, actual_cost_usd,
+                title, display_name, cwd, git_branch, git_repo_root, session_key, profile_name
+         FROM sessions
+         WHERE parent_session_id IS NULL
+           AND COALESCE(hidden, 0) = 0
+         ORDER BY COALESCE(last_activity_at, started_at) DESC
+         LIMIT 1`,
+      )
+      .get() as unknown as HermesSessionRow | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Queries messages for a session after a given row id. */
 export function querySessionMessages(
   db: DatabaseSync,
